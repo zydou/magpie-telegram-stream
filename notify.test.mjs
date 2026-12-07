@@ -178,3 +178,67 @@ test("oversized bodies split at newlines", async () => {
   if (parts.length < 5) throw new Error(`too few pieces: ${parts.length}`)
   if (parts.some((p) => [...p].length > 200)) throw new Error("piece over limit")
 })
+
+test("a finished turn edits the last ⏳ message in place — no second notification", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], params: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "here is the answer" }]), c)
+  await settled()
+  const methods = calls.map((x) => x.method)
+  // ⏳ send, then the ✅ flip via editMessageText — no second send
+  if (calls.filter((x) => x.method === "sendRichMessage").length !== 1) throw new Error(`expected 1 send, got ${calls.filter((x) => x.method === "sendRichMessage").length}`)
+  if (calls.filter((x) => x.method === "editMessageText").length !== 1) throw new Error("no in-place edit")
+  const edited = calls.find((x) => x.method === "editMessageText")
+  if (edited.params.message_id !== 1) throw new Error(`edited the wrong message: ${edited.params.message_id}`)
+  if (!edited.params.rich_message.markdown.includes("here is the answer")) throw new Error("edit lost the body")
+  if (!edited.params.rich_message.markdown.includes("✅")) throw new Error("edit lost the ✅")
+  if (!/📁\S* · /.test(edited.params.rich_message.markdown)) throw new Error("edit lost the duration")
+})
+
+test("a failed turn (no ⏳ streamed) sends a ❌ note; a config without text sends turn_done", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], params: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse("null", { ...c, success: false })
+  await settled()
+  if (!calls.some((x) => x.method === "sendRichMessage")) throw new Error("no ❌ note")
+  if (calls.some((x) => x.method === "editMessageText")) throw new Error("edited nothing on a failed turn")
+
+  calls.length = 0
+  const o2 = { ...o, details: ["turn_done"] }
+  const c2 = ctx({ options: o2 })
+  onRequest(req(), c2)
+  onResponse(reply([{ type: "text", text: "quiet" }]), c2)
+  await settled()
+  const bodies = calls.map((x) => x.params.rich_message?.markdown ?? x.params.text)
+  if (!bodies.some((b) => b.includes("✅"))) throw new Error("turn_done-only config lost its note")
+  if (bodies.some((b) => b.includes("quiet"))) throw new Error("text streamed with text off")
+})
+
+test("an edit refusal falls back to a fresh ✅ message", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], params: JSON.parse(init.body) })
+    if (m[1] === "editMessageText") return new Response(JSON.stringify({ ok: false, description: "message to edit not found" }), { status: 400, headers: { "content-type": "application/json" } })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "the reply" }]), c)
+  await settled()
+  const sends = calls.filter((x) => x.method === "sendRichMessage")
+  if (sends.length !== 2) throw new Error(`expected send + fallback send, got ${sends.length}`)
+  if (!calls.some((x) => x.method === "editMessageText")) throw new Error("no edit attempted")
+})

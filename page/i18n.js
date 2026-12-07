@@ -19,7 +19,6 @@
     "Thinking": { zh: "思考过程", "zh-TW": "思考過程", ja: "思考", de: "Denkprozess" },
     "Text": { zh: "回答文本", "zh-TW": "回覆文字", ja: "テキスト", de: "Text" },
     "Tool calls": { zh: "工具调用", "zh-TW": "工具呼叫", ja: "ツール呼び出し", de: "Werkzeugaufrufe" },
-    "Done notes": { zh: "完成标记", "zh-TW": "完成標記", ja: "完了マーク", de: "Erledigt-Vermerk" },
     "Footer": { zh: "页脚", "zh-TW": "頁尾", ja: "フッター", de: "Fußzeile" },
     "Footer format": { zh: "页脚格式", "zh-TW": "頁尾格式", ja: "フッターの書式", de: "Fußzeilenformat" },
     "Fields: {emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}": { zh: "可用字段：{emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}", "zh-TW": "可用欄位：{emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}", ja: "利用可能な項目：{emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}", de: "Felder: {emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}" },

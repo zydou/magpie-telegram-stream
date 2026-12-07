@@ -18,7 +18,7 @@
 // key's name to a forum topic id, one per client; a key with no mapping goes
 // to defaultTopic, and 0 (the default) drops it.
 import { hasTools, opensTurn, ending, compacting, continued, subagent, progressSummary, notificationOnly, background } from "./turn.mjs"
-import { send, split_text } from "./telegram.mjs"
+import { send, edit, split_text } from "./telegram.mjs"
 import { render as render_footer } from "./footer.mjs"
 
 // open conversations: base -> { start, seen, busy, waiting, failed }
@@ -29,6 +29,10 @@ import { render as render_footer } from "./footer.mjs"
 const turns = new Map()
 // the titles a session has earned: the newest typed prompt's first words
 const titles = new Map()
+// the last ⏳ message each session sent: { id, body, footer, usage, at } —
+// the turn-end flips its emoji to ✅ in place (edit), the old htb's trick,
+// so a finished turn is one notification fewer on the phone
+const lastText = new Map()
 const STALE = 24 * 3600 * 1000
 const RICH_CHARS = 32000
 const TITLE_CHARS = 30
@@ -176,12 +180,20 @@ function dispatch(job) {
 
 function deliver(o, ctx, target, emoji, body, usage) {
   const topic = topicOf(o, ctx)
-  if (!(topic > 0)) return // a key with no topic: silently nothing
+  if (!(topic > 0)) return null // a key with no topic: silently nothing
   const footer = render_footer({ ...o, emoji, device: o.device ?? ctx?.key?.name ?? "" }, target, usage)
   const pieces = split_text(body, RICH_CHARS)
-  dispatch((async () => {
-    for (const piece of pieces) await send(o, topic, piece, footer)
-  })())
+  const job = (async () => {
+    let id = null
+    for (const piece of pieces) {
+      const r = await send(o, topic, piece, footer)
+      if (r.ok && r.id) id = r.id
+    }
+    // the sent message's id: the turn-end flips the ⏳ one in place
+    return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
+  })()
+  dispatch(job)
+  return job
 }
 
 export function onRequest(rawBody, ctx) {
@@ -234,7 +246,9 @@ export function onResponse(rawReply, ctx) {
       title,
       folder: shortFolder(ctx?.cwd ?? ""),
     }
-    // the reply's own events, one message each
+    // the reply's own events, one message each; the last ⏳ send's job is
+    // kept so the turn-end can wait for its message id before flipping
+    let textJob = null
     if (!failed) {
       for (const b of blocks(reply, ctx?.protocol)) {
         const kind = b.kind === "thinking" ? "thinking" : b.kind === "tool_use" ? "tool_use" : "text"
@@ -246,20 +260,44 @@ export function onResponse(rawReply, ctx) {
           deliver(o, ctx, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage)
         } else if (text) {
           const emoji = kind === "thinking" ? "💭" : "⏳"
-          deliver(o, ctx, target, emoji, text, usage)
+          const job = deliver(o, ctx, target, emoji, text, usage)
+          if (emoji === "⏳") textJob = job
         }
       }
     }
     if (!end.done) { turn.waiting = true; return }
-    if (turn.nested) return
-    // the turn is over: a small note, unless every detail is off
-    if (o.details.includes("turn_done")) {
-      const agent = names[ctx?.agent ?? ""] ?? (ctx?.agent ? ctx.agent[0].toUpperCase() + ctx.agent.slice(1) : "Agent")
-      const ms = now() - turn.start
-      const w = words(ctx?.options?.lang)
-      const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
-      deliver(o, ctx, target, failed ? "❌" : "✅", `${note}\n${w.took} ${duration(ms, w)}`, usage)
-    }
+    // the turn is over. A reply that streamed a text message (⏳) gets that
+    // message edited in place — its emoji flips to ✅, the footer's token
+    // counts refresh to the final usage, the duration joins the footer —
+    // the old htb's trick, so a finished turn is one notification fewer.
+    // The flip waits on the send's own job (both run in this tick: the id
+    // doesn't exist until Telegram answered). No ⏳ went out (a failed
+    // turn, text off in details): a small note, ❌/✅, when turn_done is on.
+    const agent = names[ctx?.agent ?? ""] ?? (ctx?.agent ? ctx.agent[0].toUpperCase() + ctx.agent.slice(1) : "Agent")
+    const ms = now() - turn.start
+    const w = words(ctx?.options?.lang)
+    const flip = (async () => {
+      const sent = textJob ? await textJob : null
+      if (!failed && sent) {
+        const topic = topicOf(o, ctx)
+        const dur = duration(ms, w)
+        const footer = render_footer(
+          { ...o, emoji: "✅", device: o.device ?? ctx?.key?.name ?? "" },
+          { ...target, folder: `${target.folder} · ${dur}` },
+          usage,
+        )
+        // the duration rides the footer's own line, not a footer of its own:
+        // the footer is the message's last block, and Telegram renders it so
+        const ok = await edit(o, topic, sent.id, sent.body, footer)
+        if (!ok) await send(o, topic, sent.body, render_footer({ ...o, emoji: "✅", device: o.device ?? ctx?.key?.name ?? "" }, { ...target, folder: `${target.folder} · ${dur}` }, usage))
+        return
+      }
+      if (o.details.includes("turn_done")) {
+        const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
+        await deliver(o, ctx, target, failed ? "❌" : "✅", `${note}\n${w.took} ${duration(ms, w)}`, usage)
+      }
+    })()
+    dispatch(flip)
     turns.delete(turn.base)
   } catch {}
   return

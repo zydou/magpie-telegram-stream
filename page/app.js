@@ -13,7 +13,7 @@
     topics: {}, defaultTopic: 0, details: ["thinking", "text", "tool_use", "turn_done"],
     footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
-  var DETAILS = [["thinking", "Thinking"], ["text", "Text"], ["tool_use", "Tool calls"], ["turn_done", "Done notes"]]
+  var DETAILS = [["thinking", "Thinking"], ["text", "Text"], ["tool_use", "Tool calls"]]
 
   var saved = null // the options as the plugin has them
   var draft = null // what the page shows
