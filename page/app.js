@@ -9,7 +9,7 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", server: "https://api.telegram.org", token: "", chatId: 0,
+    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", token: "", chatId: 0,
     topics: {}, defaultTopic: 0, details: ["thinking", "text", "tool_use", "turn_done"],
     footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
@@ -224,7 +224,8 @@
     var dbox = el("div", "box")
     dbox.appendChild(checkRow("Debug log", draft.debug === true, function (v) { draft.debug = v; change() }))
     dbox.appendChild(textRow("Debug log file", "debugFile", "text", "magpie-telegram-stream.jsonl"))
-    dbox.appendChild(el("div", "row hint", t("JSONL, one {ts, msg, …} object a line; the file restarts past 10 MiB. Relative paths land in magpie's config folder.")))
+    dbox.appendChild(textRow("Max size (MiB)", "debugFileMax", "number", "10"))
+    dbox.appendChild(el("div", "row hint", t("JSONL, one {ts, type, …} object a line; the file restarts once it passes the size above. Relative paths land in magpie's config folder.")))
     dg.appendChild(dbox)
     root.appendChild(dg)
 

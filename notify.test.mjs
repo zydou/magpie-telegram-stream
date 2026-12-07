@@ -175,7 +175,7 @@ test("429 has its own budget: five waits, then a sixth 429 finally gives up", as
   if (n !== 6) throw new Error(`expected 6 calls before giving up, got ${n}`)
 })
 
-test("debug off stays quiet; debug on writes htb-style JSONL to debugFile, not stderr", async () => {
+test("debug off stays quiet; debug on writes the raw trace to debugFile, not stderr", async () => {
   const file = path.join(os.tmpdir(), `stream-debug-${process.pid}-${Date.now()}.jsonl`)
   const lines = []
   const real_log = console.log
@@ -196,23 +196,37 @@ test("debug off stays quiet; debug on writes htb-style JSONL to debugFile, not s
     await flush()
     if (lines.length) throw new Error(`wrote to stderr with debug on: ${lines[0]}`)
     const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
-    const msgs = logged.map((l) => l.msg)
-    for (const want of ["request", "response", "send", "sent", "edit"]) {
-      if (!msgs.includes(want)) throw new Error(`file log missing ${want}: ${msgs}`)
+    const types = logged.map((l) => l.type)
+    for (const want of ["hook", "call", "reply"]) {
+      if (!types.includes(want)) throw new Error(`file log missing ${want}: ${types}`)
     }
     if (!logged.every((l) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(l.ts))) throw new Error("ts is not RFC 3339 with milliseconds")
-    const asked = logged.find((l) => l.msg === "request")
-    if (!JSON.stringify(asked.raw).includes("fix the bug in the parser")) throw new Error("raw request missing")
-    if (!asked.raw.messages) throw new Error("raw request is not the parsed body")
-    const sent = logged.find((l) => l.msg === "sent")
-    if (sent.ok !== true || sent.id == null) throw new Error("sent result wrong")
+
+    // a hook line: the hook's name, the gateway's ctx, the body as it came
+    const asked = logged.find((l) => l.type === "hook" && l.hook === "onRequest")
+    if (!asked.body.messages) throw new Error("hook body is not the parsed request")
+    if (!JSON.stringify(asked.body).includes("fix the bug in the parser")) throw new Error("raw request missing")
+    if (asked.ctx.key.name !== "4090" || asked.ctx.session !== "s1") throw new Error("hook ctx missing")
+    if ("options" in asked.ctx || "signal" in asked.ctx) throw new Error("hook ctx kept options/signal")
+
+    // a call line: the Bot API method and the params exactly as posted
+    const call = logged.find((l) => l.type === "call" && l.method === "sendRichMessage")
+    if (call.params.chat_id !== -10042 || call.params.message_thread_id !== 3) throw new Error("call params wrong")
+    if (!call.params.rich_message.markdown.includes("loud answer")) throw new Error("call params lost the body")
+
+    // a reply line: Telegram's answer as it came
+    const rep = logged.find((l) => l.type === "reply" && l.status === 200)
+    if (rep.body.ok !== true || rep.body.result.message_id == null) throw new Error("reply body wrong")
+
+    // the ✅ flip is another call/reply pair (editMessageText)
+    if (!logged.some((l) => l.type === "call" && l.method === "editMessageText")) throw new Error("edit call missing")
   } finally {
     console.log = real_log
     try { fs.unlinkSync(file) } catch {}
   }
 })
 
-test("a failed send lands in the file as a sent event with ok:false", async () => {
+test("a failed send shows as a reply line carrying Telegram's own words", async () => {
   const file = path.join(os.tmpdir(), `stream-fail-${process.pid}-${Date.now()}.jsonl`)
   try {
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, description: "chat not found" }), { status: 400, headers: { "content-type": "application/json" } })
@@ -223,25 +237,40 @@ test("a failed send lands in the file as a sent event with ok:false", async () =
     const { flush } = await import("./debug.mjs")
     await flush()
     const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
-    const sent = logged.filter((l) => l.msg === "sent")
-    if (!sent.length || sent.every((l) => l.ok !== false)) throw new Error("no failed sent event")
-    if (!sent.some((l) => String(l.error).includes("chat not found"))) throw new Error("error text missing")
+    const failed = logged.filter((l) => l.type === "reply" && l.body?.ok === false)
+    if (!failed.length) throw new Error("no failed reply line")
+    if (!failed.some((l) => l.status === 400 && l.body.description === "chat not found")) throw new Error("Telegram's words missing")
   } finally { try { fs.unlinkSync(file) } catch {} }
 })
 
-test("the debug file restarts, htb-style, once it passes 10 MiB", async () => {
+test("the debug file restarts once it passes debugFileMax, which is configurable", async () => {
   const file = path.join(os.tmpdir(), `stream-cap-${process.pid}-${Date.now()}.jsonl`)
   try {
-    fs.writeFileSync(file, "x".repeat(10 * 1024 * 1024 + 1))
-    const c = ctx({ options: { ...o, debug: true, debugFile: file } })
-    onRequest(req(), c)
+    fs.writeFileSync(file, "x".repeat(2 * 1024 * 1024 + 1))
+    // 2 MiB is over a 1 MiB cap: the file restarts
+    const small = ctx({ options: { ...o, debug: true, debugFile: file, debugFileMax: 1 } })
+    onRequest(req(), small)
     await settled()
     const { flush } = await import("./debug.mjs")
     await flush()
     const logged = fs.readFileSync(file, "utf8").trim().split("\n")
-    if (logged.length !== 1) throw new Error(`expected the file restarted, got ${logged.length} lines`)
-    if (JSON.parse(logged[0]).msg !== "request") throw new Error("the new line is missing")
+    if (logged.length !== 1) throw new Error(`expected the file restarted at 1 MiB, got ${logged.length} lines`)
+    if (JSON.parse(logged[0]).type !== "hook") throw new Error("the new line is missing")
   } finally { try { fs.unlinkSync(file) } catch {} }
+
+  const file2 = path.join(os.tmpdir(), `stream-cap2-${process.pid}-${Date.now()}.jsonl`)
+  try {
+    fs.writeFileSync(file2, "x".repeat(2 * 1024 * 1024 + 1))
+    // the default 10 MiB cap leaves a 2 MiB file alone
+    const big = ctx({ options: { ...o, debug: true, debugFile: file2 } })
+    onRequest(req(), big)
+    await settled()
+    const { flush } = await import("./debug.mjs")
+    await flush()
+    const text = fs.readFileSync(file2, "utf8")
+    if (!text.startsWith("xxxx")) throw new Error("the file was truncated under the cap")
+    if (!text.trim().endsWith("}")) throw new Error("the new line was not appended")
+  } finally { try { fs.unlinkSync(file2) } catch {} }
 })
 
 test("options merge with defaults", () => {
@@ -250,6 +279,7 @@ test("options merge with defaults", () => {
   if (merged.enabled !== true) throw new Error("enabled default wrong")
   if (merged.debug !== false) throw new Error("debug default wrong")
   if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
+  if (merged.debugFileMax !== 10) throw new Error("debugFileMax default wrong")
   if (merged.details.length !== 4) throw new Error("details default wrong")
 })
 

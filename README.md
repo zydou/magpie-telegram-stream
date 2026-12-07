@@ -44,6 +44,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   "enabled": true,
   "debug": false,                          // true = 详细日志写进 debugFile（见下）
   "debugFile": "magpie-telegram-stream.jsonl", // JSONL；相对 magpie 配置目录；留空 = 不记
+  "debugFileMax": 10,                      // 文件上限 MiB，超过则清空重写
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "token": "123456:ABC…",                  // bot token（@BotFather）
   "chatId": -1001234567890,                // 超级群 id（-100 开头，Topics 已开启）
@@ -60,15 +61,30 @@ magpie plugin add /path/to/magpie-telegram-stream
 
 ## 调试
 
-打开设置页的「调试日志」（或 `"debug": true`），事件写进 `debugFile`（默认 `magpie-telegram-stream.jsonl`）——htb 的格式，JSONL，每行一个对象：
+打开设置页的「调试日志」（或 `"debug": true`），事件写进 `debugFile`（默认 `magpie-telegram-stream.jsonl`）——**抓包式**，不做加工：原始的东西原样嵌入，不发明事件类型、不转述错误。
 
-```json
-{"ts":"2026-12-07T08:15:03.421Z","msg":"send","topic":3,"emoji":"⏳","body":"…","footer":"…"}
-```
+每行一个 `{"ts","type",…}`，`type` 只有五种：
+
+| type    | 内容 |
+| ------- | ---- |
+| `hook`  | 网关交给钩子的东西：`{hook, ctx, body}`——`hook` 是 `onRequest`/`onResponse`，`ctx` 是网关上下文原样，`body` 是请求/回复原样 |
+| `call`  | 发给 Telegram 的 Bot API 调用：`{method, params}`——`params` 就是 POST 的 body 原文 |
+| `reply` | Telegram 的响应：`{method, status, body}`——失败原因就是 `body.description`，不用另抄 |
+| `skip`  | 决定不发：`{where, why}`（`disabled`、`subagent`、`compacting`、`no topic for this key`…） |
+| `error` | 钩子吞掉的异常：`{where, error}` |
+
+重试、rich→plain 降级都不需要专门的事件：一次发送就是一组或多组 `call`→`reply`，等了几秒看相邻两行的 `ts` 差，为什么等看上一行 `reply.body.parameters.retry_after`。
 
 - 路径：相对路径落在 magpie 的配置目录（`XDG_CONFIG_HOME/magpie`，host 进程的工作目录，`settings.json` 旁边）。官方 Docker 镜像里 `XDG_CONFIG_HOME=/config`，即容器内 `/config/magpie/`——挂载了 `~/Docker/magpie:/config` 的话，宿主机上就是 `~/Docker/magpie/magpie-telegram-stream.jsonl`，不用额外挂卷；留空 = 不记。**不写 `docker logs`**（唯一的 stderr 输出是文件写不进去时的一行 warn）；
-- 上限：文件超过 10 MiB 时清空重写（htb 同款，只留最新一段，防止占满 VPS 磁盘）；
-- 事件：`request` / `response`（原始请求与完整回复，JSON 原样嵌入）、`skip`（为什么没发：`disabled`、`subagent`、`compacting`、`no topic for this key`……）、`send` / `sent`（渲染出的正文与 footer、每条消息的结果 `ok`/`id`/`status`/`error`）、`retry`（每次重试与等待秒数，429 带 `retry_after`）、`edit`（✅ 原地翻转的结果）、`error`（钩子捕获的异常堆栈）。
+- 上限：`debugFileMax`（MiB，默认 10，设置页可改）——文件超过上限时清空重写，只留最新一段，防止占满 VPS 磁盘；
+- 典型查询：
+
+```sh
+jq -c 'select(.type=="reply" and .body.ok==false)' stream.jsonl   # 所有失败
+jq -c 'select(.status==429)' stream.jsonl                          # 限流
+jq -c 'select(.ctx.session=="s1")' stream.jsonl                    # 一个会话的完整来回
+jq -c 'select(.type=="skip")' stream.jsonl                         # 为什么没发
+```
 
 ## 与 htb 的关系
 
@@ -86,7 +102,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出，开时记录原始输入/渲染结果/发送结果）、重试耗尽后的 warn、footer 零值藏段与 K 缩写、超长分条、原地翻转、edit 拒绝回退。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、footer 零值藏段与 K 缩写、超长分条、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
 
 ## License
 

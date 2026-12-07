@@ -47,6 +47,7 @@ export const defaults = {
   enabled: true,
   debug: false,
   debugFile: "magpie-telegram-stream.jsonl",
+  debugFileMax: 10,
   server: "https://api.telegram.org",
   token: "",
   chatId: 0,
@@ -65,21 +66,31 @@ export function options(raw) {
   o.enabled = o.enabled !== false
   o.debug = o.debug === true
   o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
+  o.debugFileMax = Number(o.debugFileMax) > 0 ? Number(o.debugFileMax) : 10
   return o
 }
 
 const usable = (o) => o.enabled && o.token && o.chatId && o.details.length
 
-// debug: options.debug turns on a detailed trace — the raw hook input, the
-// rendered message and footer, every send/edit result and retry — appended
-// to options.debugFile (debug.mjs) in htb's JSONL shape. Nothing is logged
-// anywhere with the switch off.
+// debug: options.debug turns on the trace in debug.mjs — what each hook was
+// handed, every Bot API call and reply, and the decisions to send nothing.
+// Nothing is logged anywhere with the switch off.
 function skip(o, where, why) {
   log(o, "skip", { where, why })
   return undefined
 }
 function log_error(ctx, where, e) {
   log(ctx?.options, "error", { where, error: String(e?.stack ?? e) })
+}
+
+// hookCtx: the gateway's context as the hook got it, minus what a log has no
+// use for — the abort signal (a live object, unserializable), options (the
+// plugin's own settings), state (the plugin's own bookkeeping), and request
+// (the request body again; onRequest's own line already carries it).
+function hookCtx(ctx) {
+  if (!ctx || typeof ctx !== "object") return {}
+  const { signal, options, state, request, ...rest } = ctx
+  return rest
 }
 
 const names = {
@@ -200,13 +211,11 @@ function deliver(o, ctx, target, emoji, body, usage) {
   if (!(topic > 0)) return null // a key with no topic: silently nothing
   const footer = render_footer({ ...o, emoji, device: o.device ?? ctx?.key?.name ?? "" }, target, usage)
   const pieces = split_text(body, RICH_CHARS)
-  log(o, "send", { topic, emoji, pieces: pieces.length, body, footer })
   const job = (async () => {
     let id = null
     for (const piece of pieces) {
       const r = await send(o, topic, piece, footer)
       if (r.ok && r.id) id = r.id
-      log(o, "sent", { topic, emoji, ok: r.ok, id: r.id ?? null, status: r.status ?? null, error: r.error ?? null })
     }
     // the sent message's id: the turn-end flips the ⏳ one in place
     return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
@@ -219,10 +228,7 @@ export function onRequest(rawBody, ctx) {
   try {
     const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody
     const o = options(ctx?.options)
-    log(o, "request", {
-      session: ctx?.session ?? "", agent: ctx?.agent ?? "", protocol: ctx?.protocol ?? "",
-      model: ctx?.model ?? "", key: ctx?.key?.name ?? ctx?.key?.id ?? "", kind: ctx?.kind ?? "", raw: body,
-    })
+    log(o, "hook", { hook: "onRequest", ctx: hookCtx(ctx), body })
     if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.token ? "no token" : !o.chatId ? "no chat id" : "no details")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "request", "no topic for this key")
     if (ctx?.kind === "subagent") return skip(o, "request", "subagent") // a subagent's events are its parent's to summarize
@@ -263,7 +269,7 @@ export function onResponse(rawReply, ctx) {
     if (!turn || turns.get(turn.base) !== turn) return skip(o, "response", "no open turn")
     turn.busy = Math.max(0, turn.busy - 1)
     turn.seen = now()
-    log(o, "response", { base: turn.base, failed: ctx?.success === false, raw: reply ?? rawReply })
+    log(o, "hook", { hook: "onResponse", ctx: hookCtx(ctx), body: reply ?? rawReply })
     if (!usable(o)) return skip(o, "response", "not usable")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "response", "no topic for this key")
     if (ctx?.kind === "subagent") return skip(o, "response", "subagent")
@@ -322,12 +328,10 @@ export function onResponse(rawReply, ctx) {
         // the duration rides the footer's own line, not a footer of its own:
         // the footer is the message's last block, and Telegram renders it so
         const ok = await edit(o, topic, sent.id, sent.body, footer)
-        log(o, "edit", { topic, id: sent.id, ok })
         if (!ok) {
           // the ⏳ message is gone (deleted, or past the 48 h window): a
           // fresh ✅ message keeps the turn marked done
-          const fallen = await send(o, topic, sent.body, footer)
-          log(o, "sent", { topic, emoji: "✅", ok: fallen.ok, id: fallen.id ?? null, status: fallen.status ?? null, error: fallen.error ?? null })
+          await send(o, topic, sent.body, footer)
         }
         return
       }
