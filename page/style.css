@@ -32,7 +32,7 @@ section { margin-bottom: 24px; }
 input[type=text], input[type=password], input[type=number] { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; color: inherit; }
 input[type=number] { width: 90px; text-align: right; }
 input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; transition: border-color .15s ease, transform .12s cubic-bezier(.23,1,.32,1); }
+button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; white-space: nowrap; transition: border-color .15s ease, transform .12s cubic-bezier(.23,1,.32,1); }
 button:active:not(:disabled) { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) { button:hover:not(:disabled) { border-color: var(--muted); } }
 button:disabled { opacity: .5; cursor: default; }
@@ -63,4 +63,9 @@ button.quiet { border-color: transparent; background: transparent; color: var(--
 textarea { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: inherit; resize: vertical; }
 .hint { color: var(--muted); font-size: 12px; display: block; word-break: break-all; }
 .box > .name, .col > .name { display: block; padding: 9px 12px 0; color: var(--muted); }
+.tokens { display: flex; flex-direction: column; gap: 6px; }
+.token { display: flex; align-items: center; gap: 8px; }
+.token input { flex: 1 1 0; width: auto; }
+.token > button { flex: none; }
+.tokens > .add { align-self: flex-start; }
 @media (max-width: 480px) { .trow { grid-template-columns: 1fr 80px; } }

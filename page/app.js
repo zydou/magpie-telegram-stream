@@ -131,21 +131,43 @@
     return row
   }
 
-  // a comma-separated list field: tokens, shown as one input
-  function listRow(label, list, fn, placeholder) {
+  // a token pool, one masked token a row: each row is a password input with
+  // its own Remove, and Add token appends one. Rows live in the draft as
+  // typed, empty ones included, so clearing a field never drops its row;
+  // save trims the empties out.
+  function tokensRow(label, list, fn, placeholder) {
     var row = el("div", "row col")
-    var lab = el("label", "", t(label))
-    var inp = el("input")
-    inp.type = "text"
-    inp.autocomplete = "off"
-    inp.spellcheck = false
-    if (placeholder) inp.placeholder = placeholder
-    inp.value = list.join(", ")
-    inp.addEventListener("input", function () {
-      fn(inp.value.split(",").map(function (x) { return x.trim() }).filter(Boolean))
-      change()
-    })
-    row.append(lab, inp)
+    row.appendChild(el("label", "", t(label)))
+    var box = el("div", "tokens")
+    row.appendChild(box)
+    var vals = list.slice()
+    function draw(focusLast) {
+      box.textContent = ""
+      vals.forEach(function (v, i) {
+        var line = el("div", "token")
+        var inp = el("input")
+        inp.type = "password"
+        inp.autocomplete = "off"
+        inp.spellcheck = false
+        if (placeholder) inp.placeholder = placeholder
+        inp.value = v
+        inp.addEventListener("input", function () { vals[i] = inp.value; fn(vals); change() })
+        var rm = el("button", "quiet", t("Remove"))
+        rm.type = "button"
+        rm.addEventListener("click", function () { vals.splice(i, 1); fn(vals); change(); draw() })
+        line.append(inp, rm)
+        box.appendChild(line)
+      })
+      var add = el("button", "quiet add", "+ " + t("Add token"))
+      add.type = "button"
+      add.addEventListener("click", function () { vals.push(""); fn(vals); change(); draw(true) })
+      box.appendChild(add)
+      if (focusLast) {
+        var ins = box.querySelectorAll("input")
+        if (ins.length) ins[ins.length - 1].focus()
+      }
+    }
+    draw()
     return row
   }
 
@@ -198,9 +220,9 @@
       draft.keys[name] = Object.assign({}, draft.keys[name], { chat: normTarget(chat) })
       change()
     }))
-    body.appendChild(listRow("Tokens (optional)", Array.isArray(entry.tokens) ? entry.tokens : [], function (list) {
+    body.appendChild(tokensRow("Tokens (optional)", Array.isArray(entry.tokens) ? entry.tokens : [], function (list) {
       draft.keys[name] = Object.assign({}, draft.keys[name], { tokens: list })
-    }, "123456:ABC…, 789:XYZ…"))
+    }, "123456:ABC…"))
     name0.addEventListener("input", function () {
       var old = draft.keys
       var v = name0.value.trim()
@@ -222,7 +244,25 @@
     bar.append(s, b)
   }
 
+  // trim: token rows are kept as typed while editing; empty ones must not
+  // reach the plugin
+  function trim(o) {
+    var r = Object.assign({}, o)
+    r.tokens = (Array.isArray(r.tokens) ? r.tokens : []).map(function (x) { return String(x).trim() }).filter(Boolean)
+    var keys = {}
+    Object.keys(r.keys || {}).forEach(function (n) {
+      var k = Object.assign({}, r.keys[n])
+      var t = (Array.isArray(k.tokens) ? k.tokens : []).map(function (x) { return String(x).trim() }).filter(Boolean)
+      if (t.length) k.tokens = t
+      else delete k.tokens
+      keys[n] = k
+    })
+    r.keys = keys
+    return r
+  }
+
   function save(next, full) {
+    next = trim(next)
     busy = true; renderBar()
     return window.magpie.options.set(next).then(function (got) {
       saved = fill(got)
@@ -251,8 +291,12 @@
     box.appendChild(textRow("API server", "server", "text", "https://api.telegram.org"))
     box.appendChild(el("div", "row hint", t("A user, a channel, or a group. For a forum group, set the topic too.")))
     box.appendChild(el("span", "name", t("Default target")))
-    box.appendChild(targetFields(draft.chat, function () { draft.chat = normTarget(draft.chat); change() }))
-    box.appendChild(listRow("Bot tokens", draft.tokens, function (list) { draft.tokens = list }, "123456:ABC…, 789:XYZ…"))
+    // the fields mutate this object in place; the draft takes a normalized
+    // copy each time, so keep handing them the same one (a fresh
+    // draft.chat would orphan them after the first keystroke)
+    var chat = draft.chat
+    box.appendChild(targetFields(chat, function () { draft.chat = normTarget(chat); change() }))
+    box.appendChild(tokensRow("Bot tokens", draft.tokens, function (list) { draft.tokens = list }, "123456:ABC…"))
     if (!draft.tokens.length) box.appendChild(el("div", "row", t("No token yet. Nothing is streamed.")))
     conn.appendChild(box)
     root.appendChild(conn)

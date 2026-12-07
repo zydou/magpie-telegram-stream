@@ -12,6 +12,7 @@
     "Topic ID (0 = none)": { zh: "话题 ID（0 = 无）", "zh-TW": "話題 ID（0 = 無）", ja: "トピック ID（0 でなし）", de: "Themen-ID (0 = keine)" },
     "A user, a channel, or a group. For a forum group, set the topic too.": { zh: "可以是用户、频道或群组。群组若开启话题，再填话题 ID。", "zh-TW": "可以是使用者、頻道或群組。群組若開啟話題，再填話題 ID。", ja: "ユーザー・チャンネル・グループのいずれか。フォーラムのグループならトピックも指定します。", de: "Ein Nutzer, ein Kanal oder eine Gruppe. Bei einer Forum-Gruppe auch das Thema angeben." },
     "Bot tokens": { zh: "Bot 令牌", "zh-TW": "Bot 權杖", ja: "Bot トークン", de: "Bot-Token" },
+    "Add token": { zh: "添加令牌", "zh-TW": "新增權杖", ja: "トークンを追加", de: "Token hinzufügen" },
     "Per-key overrides": { zh: "按密钥覆盖", "zh-TW": "按金鑰覆寫", ja: "キーごとの上書き", de: "Überschreibungen je Schlüssel" },
     "A key with no override uses the default target and tokens.": { zh: "没有覆盖的密钥使用默认的目标和令牌。", "zh-TW": "沒有覆寫的金鑰使用預設的目標和權杖。", ja: "上書きのないキーは既定の送信先とトークンを使います。", de: "Ein Schlüssel ohne Überschreibung nutzt das Standardziel und die Standard-Token." },
     "Leave the target or tokens blank to use the default.": { zh: "目标或令牌留空即使用默认值。", "zh-TW": "目標或權杖留空即使用預設值。", ja: "送信先やトークンを空にすると既定値を使います。", de: "Ziel oder Token leer lassen, um den Standard zu nutzen." },
