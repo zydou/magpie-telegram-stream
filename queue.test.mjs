@@ -56,6 +56,30 @@ test("merging keeps order and never crosses topics or keys", async () => {
   if (bodies.join("|") !== "run|x|y|z") throw new Error(`unexpected order/merge: ${bodies}`)
 })
 
+test("merging stops at the job cap, so a burst becomes several messages not one giant", async () => {
+  const h = harness({ gap: 20 })
+  h.enqueue(1, h.job("first"))
+  // 250 tiny tool events behind the running one: at 100 jobs a merge, that
+  // is 3 queued messages (100 + 100 + 50), each well under the block limit
+  for (let i = 0; i < 250; i++) h.enqueue(1, h.job(`t${i}`, { mergeKey: "tool_use" }))
+  await h.queue.settled()
+  const bodies = h.runs.map((r) => r.body)
+  if (bodies.length !== 4) throw new Error(`expected 4 messages (1 + 100 + 100 + 50), got ${bodies.length}`)
+  const parts = bodies.slice(1).map((b) => b.split("\n\n").length)
+  if (parts.join(",") !== "100,100,50") throw new Error(`merge groups wrong: ${parts}`)
+})
+
+test("merging stops at the character cap", async () => {
+  const h = harness({ gap: 20 })
+  h.enqueue(1, h.job("first"))
+  const big = "x".repeat(20000)
+  h.enqueue(1, h.job(big, { mergeKey: "tool_use" }))
+  h.enqueue(1, h.job(big, { mergeKey: "tool_use" })) // 20000 + 20000 > 32000: no merge
+  await h.queue.settled()
+  const bodies = h.runs.map((r) => r.body)
+  if (bodies.length !== 3) throw new Error(`expected 3 messages, got ${bodies.length}`)
+})
+
 test("a failed job does not wedge the chat", async () => {
   const h = harness({ gap: 0 })
   const bad = makeJob({ topic: 3, body: "bad", footer: "f", emoji: "⏳", run: () => { throw new Error("boom") } })

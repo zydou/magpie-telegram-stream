@@ -18,7 +18,12 @@
 // A job is { topic, mergeKey, body, footer, emoji, run(job) }. enqueue
 // answers a promise that settles when the job has run (or been merged).
 
-const MERGE_MOST = 12000 // chars; a merged body stays one message
+// A rich message takes up to 32768 UTF-8 characters and 500 blocks
+// (bots/api/rich-messages.md). A merged body must stay under both: RICH_CHARS
+// in stream.hooks.mjs is the split limit for one body, and each tool event is
+// one fenced code block, so MERGE_JOBS caps how many may fold together.
+const MERGE_MOST = 32000 // chars; the rich text limit minus room for the footer
+const MERGE_JOBS = 100 // fenced blocks; well under the 500-block limit
 
 export function makeQueue({ pause, gap, globalGap, clock } = {}) {
   const sleep = pause ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
@@ -37,6 +42,7 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
     // merges, and only while there is already a backlog
     const tail = lane.items.at(-1)
     if (tail && job.mergeKey && tail.mergeKey === job.mergeKey && tail.topic === job.topic &&
+        tail.merged < MERGE_JOBS &&
         tail.body.length + job.body.length + 2 <= MERGE_MOST) {
       tail.body = `${tail.body}\n\n${job.body}`
       tail.merged += 1
