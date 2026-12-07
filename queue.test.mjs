@@ -1,0 +1,69 @@
+import { test } from "bun:test"
+import { makeQueue, makeJob } from "./queue.mjs"
+
+// Real timers with tiny gaps: the rules are about relative spacing, and a
+// fake clock races the concurrent drains' awaits, so real time is truer.
+function harness({ gap = 1000, globalGap = 33 } = {}) {
+  const runs = []
+  const queue = makeQueue({ gap: () => gap, globalGap: () => globalGap })
+  const job = (body, { topic = 3, mergeKey = null } = {}) =>
+    makeJob({ topic, mergeKey, body, footer: "f", emoji: "⏳", run: (x) => { runs.push({ at: Date.now(), body: x.body }); return x.body } })
+  const enqueue = (chat, j) => queue.enqueue(chat, j)
+  return { queue, job, enqueue, runs }
+}
+
+test("one chat's messages are spaced by the gap, in order", async () => {
+  const h = harness({ gap: 30 })
+  h.enqueue(1, h.job("A")); h.enqueue(1, h.job("B")); h.enqueue(1, h.job("C"))
+  await h.queue.settled()
+  const order = h.runs.map((r) => r.body)
+  if (order.join("") !== "ABC") throw new Error(`order: ${order}`)
+  const gaps = h.runs.slice(1).map((r, i) => r.at - h.runs[i].at)
+  if (gaps.some((g) => g < 25)) throw new Error(`messages closer than the gap: ${gaps}`)
+})
+
+test("different chats drain in parallel but share the global spacing", async () => {
+  const h = harness({ gap: 500, globalGap: 20 })
+  const t0 = Date.now()
+  for (const chat of [1, 2, 3]) h.enqueue(chat, h.job(`${chat}`))
+  await h.queue.settled()
+  const ats = h.runs.map((r) => r.at - t0).sort((x, y) => x - y)
+  // three chats, not one behind another's 500 ms gap, but 20 ms apart globally
+  if (ats[2] > 200) throw new Error(`chats did not run in parallel: ${ats}`)
+  if (ats[1] - ats[0] < 12 || ats[2] - ats[1] < 12) throw new Error(`global spacing ignored: ${ats}`)
+})
+
+test("a backed-up queue merges consecutive same-key jobs into one message", async () => {
+  const h = harness({ gap: 20 })
+  h.enqueue(1, h.job("first"))                       // runs at once
+  h.enqueue(1, h.job("t1", { mergeKey: "tool_use" }))
+  h.enqueue(1, h.job("t2", { mergeKey: "tool_use" }))
+  h.enqueue(1, h.job("t3", { mergeKey: "tool_use" }))
+  await h.queue.settled()
+  const bodies = h.runs.map((r) => r.body)
+  if (bodies.length !== 2) throw new Error(`expected 2 messages, got ${bodies.length}: ${bodies}`)
+  if (bodies[1] !== "t1\n\nt2\n\nt3") throw new Error(`merge wrong: ${JSON.stringify(bodies[1])}`)
+})
+
+test("merging keeps order and never crosses topics or keys", async () => {
+  const h = harness({ gap: 20 })
+  h.enqueue(1, h.job("run"))
+  h.enqueue(1, h.job("x", { mergeKey: "tool_use", topic: 3 }))
+  h.enqueue(1, h.job("y", { mergeKey: "tool_use", topic: 5 })) // other topic: no merge
+  h.enqueue(1, h.job("z", { mergeKey: null, topic: 3 }))       // no key: no merge
+  await h.queue.settled()
+  const bodies = h.runs.map((r) => r.body)
+  if (bodies.join("|") !== "run|x|y|z") throw new Error(`unexpected order/merge: ${bodies}`)
+})
+
+test("a failed job does not wedge the chat", async () => {
+  const h = harness({ gap: 0 })
+  const bad = makeJob({ topic: 3, body: "bad", footer: "f", emoji: "⏳", run: () => { throw new Error("boom") } })
+  const good = h.job("good")
+  h.enqueue(1, bad); h.enqueue(1, good)
+  let rejected = false
+  await bad.promise.catch(() => { rejected = true })
+  await h.queue.settled()
+  if (!rejected) throw new Error("the failed job's promise did not reject")
+  if (!h.runs.some((r) => r.body === "good")) throw new Error("the chat wedged after a failure")
+})

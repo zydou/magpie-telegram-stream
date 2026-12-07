@@ -12,6 +12,8 @@ const o = {
   topics: { "4090": 3, mac: 5 },
   defaultTopic: 0,
   details: ["thinking", "text", "tool_use", "turn_done"],
+  minInterval: 0,     // tests run the queue without its real spacing
+  globalInterval: 0,
 }
 
 const posted = []
@@ -280,6 +282,8 @@ test("options merge with defaults", () => {
   if (merged.debug !== false) throw new Error("debug default wrong")
   if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
   if (merged.debugFileMax !== 10) throw new Error("debugFileMax default wrong")
+  if (merged.minInterval !== 1000) throw new Error("minInterval default wrong")
+  if (merged.globalInterval !== 33) throw new Error("globalInterval default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")
   if (!Array.isArray(merged.subagentDetails) || merged.subagentDetails.length !== 0) throw new Error("subagentDetails default wrong")
 })
@@ -545,29 +549,31 @@ test("a rate-limited message holds its place: later ones do not overtake it", as
   if (order.join("") !== "AB-retryBC") throw new Error(`out of order: ${order.join(" ")}`)
 })
 
-test("different topics send in parallel, not behind one another's lane", async () => {
+test("topics of one chat send in order (flood control is per chat); different chats run in parallel", async () => {
   const o2 = { ...o, details: ["text"], topics: { "4090": 3, mac: 5 } }
-  const c1 = ctx({ options: o2 })
-  const c2 = ctx({ options: o2, session: "s2", key: { id: "k2", name: "mac" } })
+  const c1 = ctx({ options: o2 })                                   // chat -10042, topic 3
+  const c2 = ctx({ options: o2, session: "s2", key: { id: "k2", name: "mac" } }) // same chat, topic 5
+  const c3 = ctx({ options: { ...o2, chatId: -10099 }, session: "s3" })          // another chat
   let release = null
   const gate = new Promise((r) => { release = r })
   const reached = []
   globalThis.fetch = async (url, init) => {
-    const topic = JSON.parse(init.body).message_thread_id
-    reached.push(topic)
-    if (topic === 3) await gate // topic 3's send blocks until released
+    const p = JSON.parse(init.body)
+    reached.push(`${p.chat_id}:${p.message_thread_id}`)
+    if (p.chat_id === -10042 && p.message_thread_id === 3) await gate // hold chat -10042's first send
     return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
   }
-  onRequest(req(), c1)
-  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "one" }], usage: {} }), c1)
-  onRequest(req(), c2)
-  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "two" }], usage: {} }), c2)
-  // topic 5's fetch must be reached while topic 3's is still held
-  for (let i = 0; i < 50 && !reached.includes(5); i++) await new Promise((r) => setTimeout(r, 5))
-  const ok = reached.includes(5)
+  const say = (text) => JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text }], usage: {} })
+  onRequest(req(), c1); onResponse(say("one"), c1)
+  onRequest(req(), c2); onResponse(say("two"), c2)
+  onRequest(req(), c3); onResponse(say("three"), c3)
+  for (let i = 0; i < 100 && !reached.includes("-10099:3"); i++) await new Promise((r) => setTimeout(r, 5))
+  const otherChatRan = reached.includes("-10099:3")
+  const sameChatHeld = !reached.includes("-10042:5") // topic 5 waits behind topic 3: same chat
   release()
   await settled()
-  if (!ok) throw new Error(`topic 5 waited on topic 3's lane (reached: ${reached})`)
+  if (!otherChatRan) throw new Error(`another chat waited on the first chat's lane (reached: ${reached})`)
+  if (!sameChatHeld) throw new Error(`topic 5 overtook topic 3 in the same chat (reached: ${reached})`)
 })
 
 test("the ✅ flip rides the lane too, never overtaking a held message", async () => {

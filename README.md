@@ -18,7 +18,8 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 
 ```text
 
-- **按话题串行发送**：同一话题（chat+topic）的消息按产出顺序发出——一条被 429 卡住时，后面的不会超车，阅读顺序与 Telegram 到达顺序一致；不同话题仍并行；
+- **按 chat 串行发送**：Telegram 的限流是按 **chat** 算的，不是按话题——同一超级群的所有话题共享「约 1 条/秒」的配额。因此同一 chat 的消息按产出顺序排队发出，至少相隔 `minInterval`；所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
+- **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 12000 字），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
@@ -54,6 +55,8 @@ magpie plugin add /path/to/magpie-telegram-stream
   "defaultTopic": 0,                       // 没映射的 key：0 = 丢弃
   "details": ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
   "subagentDetails": [],                   // 子代理的类型过滤，空 = 不发
+  "minInterval": 1000,                     // 单聊天两条消息的最小间隔 ms（0 = 关）
+  "globalInterval": 33,                    // 所有聊天合计的最小间隔 ms（≈30 条/秒，0 = 关）
   "footerFormat": "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}"
 }
 ```
@@ -106,7 +109,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同话题保序（429 卡住时不超车）、跨话题并行、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
 
 ## License
 

@@ -10,7 +10,7 @@
 
   var DEFAULTS = {
     enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", token: "", chatId: 0,
-    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [],
+    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [], minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -243,6 +243,17 @@
     fbox.appendChild(el("div", "row hint", t("Fields: {status} {title} {model} {key_name} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
     ft.appendChild(fbox)
     root.appendChild(ft)
+
+    var sq = el("section")
+    var sqh = el("div", "head")
+    sqh.appendChild(el("h2", "", t("Sending")))
+    sq.appendChild(sqh)
+    var sqbox = el("div", "box")
+    sqbox.appendChild(textRow("Gap per chat (ms, 0 = off)", "minInterval", "number", "1000"))
+    sqbox.appendChild(textRow("Gap across all chats (ms, 0 = off)", "globalInterval", "number", "33"))
+    sqbox.appendChild(el("div", "row hint", t("Telegram limits a chat to about 1 message a second; topics share the chat's budget. Messages of one chat go out in order, at least the first gap apart; all chats share the second. A backed-up chat merges consecutive tool calls into one message.")))
+    sq.appendChild(sqbox)
+    root.appendChild(sq)
 
     var dg = el("section")
     var dh = el("div", "head")

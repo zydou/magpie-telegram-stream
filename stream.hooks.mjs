@@ -21,6 +21,7 @@ import { hasTools, opensTurn, ending, compacting, continuedText, subagent, progr
 import { send, edit, split_text } from "./telegram.mjs"
 import { render as render_footer } from "./footer.mjs"
 import { emit as log } from "./debug.mjs"
+import { makeQueue, makeJob } from "./queue.mjs"
 
 // open conversations: base -> { start, seen, busy, waiting, failed }
 //   base   the session the conversation runs in (a subagent shares it, but
@@ -56,6 +57,8 @@ export const defaults = {
   details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
   // a subagent's own stream: its own type filter, and off when empty
   subagentDetails: [],
+  minInterval: 1000,      // ms between one chat's messages (0 = off)
+  globalInterval: 33,     // ms across all chats, ~30/s (0 = off)
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
 }
 
@@ -70,6 +73,8 @@ export function options(raw) {
   o.debug = o.debug === true
   o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
   o.debugFileMax = Number(o.debugFileMax) > 0 ? Number(o.debugFileMax) : 10
+  o.minInterval = Number.isFinite(Number(o.minInterval)) && Number(o.minInterval) >= 0 ? Number(o.minInterval) : 1000
+  o.globalInterval = Number.isFinite(Number(o.globalInterval)) && Number(o.globalInterval) >= 0 ? Number(o.globalInterval) : 33
   return o
 }
 
@@ -209,34 +214,32 @@ function usageOf(reply, protocol) {
   return { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens, cache_read_input_tokens: d.cached_tokens }
 }
 
+// The send queue (queue.mjs): one FIFO per chat, drained with a gap between
+// messages, all chats sharing a global spacing — Telegram's flood control is
+// per chat, not per topic. options.minInterval (ms, 0 = off) sets the gap;
+// options.globalInterval (ms, 0 = off) the global spacing. Rebuilt when
+// either changes, because a live queue keeps the old gaps.
+let queue = null
+let queueKey = ""
+function sender(o) {
+  const gap = Number(o.minInterval) >= 0 ? Number(o.minInterval) : 1000
+  const global = Number(o.globalInterval) >= 0 ? Number(o.globalInterval) : 1000 / 30
+  const key = `${gap}:${global}`
+  if (key !== queueKey) {
+    queue = makeQueue({ gap: () => gap, globalGap: () => global })
+    queueKey = key
+  }
+  return queue
+}
+
 function dispatch(job) {
   job.catch(() => {}).finally(() => pending.delete(job))
   pending.add(job)
 }
 
-// lanes: one send queue per chat+topic, so a topic's messages reach Telegram
-// in the order they were produced. Without it a message held by a 429 lets
-// the ones behind it overtake it (A ok, B rate-limited, C posts, then B) —
-// Telegram orders a chat's messages by arrival, so the reader would see
-// them out of order. Different topics still send in parallel.
-const lanes = new Map()
-function enqueue(o, topic, work) {
-  const key = `${o.chatId}:${topic}`
-  const prev = lanes.get(key) ?? Promise.resolve()
-  // run whether or not the previous job failed: one lost message must not
-  // wedge the topic's lane
-  const job = prev.then(work, work)
-  const tail = job.catch(() => {})
-  lanes.set(key, tail)
-  // forget the lane once it is empty, so the map doesn't grow per topic
-  tail.finally(() => { if (lanes.get(key) === tail) lanes.delete(key) })
-  dispatch(job)
-  return job
-}
-
-// post: the pieces of one message, sent in order, answering the last id —
-// the raw work a lane runs. Callers inside a lane use it directly; enqueuing
-// from inside a lane would wait on itself.
+// post: the pieces of one message, sent in order, answering the last id.
+// Callers inside a queue job use it directly; enqueuing from inside a job
+// would wait on itself.
 async function post(o, topic, pieces, footer, emoji) {
   let id = null
   for (const piece of pieces) {
@@ -247,15 +250,25 @@ async function post(o, topic, pieces, footer, emoji) {
   return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
 }
 
-function deliver(o, ctx, target, emoji, body, usage) {
+// send_message: queue one message for its chat, in order. mergeKey lets a
+// backed-up queue fold consecutive same-topic tool events into one message.
+function send_message(o, ctx, topic, emoji, body, mergeKey) {
+  const footer = render_footer({ ...o, status: emoji, key_name: o.key_name ?? ctx?.key?.name ?? "" }, ctx.target, ctx.usage)
+  const job = makeJob({
+    topic, mergeKey, body, footer, emoji,
+    run: (j) => post(o, topic, split_text(j.body, RICH_CHARS), j.footer, emoji),
+  })
+  dispatch(sender(o).enqueue(o.chatId, job))
+  return job.promise
+}
+
+function deliver(o, ctx, target, emoji, body, usage, mergeKey = null) {
   const topic = topicOf(o, ctx)
   if (!(topic > 0)) return null // a key with no topic: silently nothing
-  const footer = render_footer({ ...o, status: emoji, key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
   // a subagent's events say so at the head of the body: they share the
   // conversation's topic, and a reader must be able to tell them apart
   const said = target.sub ? `[sub] ${body}` : body
-  const pieces = split_text(said, RICH_CHARS)
-  return enqueue(o, topic, () => post(o, topic, pieces, footer, emoji))
+  return send_message(o, { ...ctx, target, usage }, topic, emoji, said, mergeKey)
 }
 
 export function onRequest(rawBody, ctx) {
@@ -331,7 +344,7 @@ export function onRequest(rawBody, ctx) {
           const key = r.id || `${r.name}\u0000${r.text}`
           if (turn.sent.has(key)) continue
           turn.sent.add(key)
-          deliver(o, ctx, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {})
+          deliver(o, ctx, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
         }
       }
     }
@@ -378,7 +391,7 @@ export function onResponse(rawReply, ctx) {
         if (b.kind === "tool_use") {
           if (!b.name) continue
           const args = JSON.stringify(b.input, null, 2) || "{}"
-          deliver(o, ctx, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage)
+          deliver(o, ctx, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage, "tool_use")
         } else if (text) {
           const emoji = kind === "thinking" ? "💭" : "⏳"
           const job = deliver(o, ctx, target, emoji, text, usage)
@@ -410,35 +423,38 @@ export function onResponse(rawReply, ctx) {
     // The edit rides the topic's lane too, after every send queued before
     // it, so it can never overtake a message still waiting out a 429.
     const ms = now() - turn.start
-    const flip = async () => {
-      const sent = textJob ? await textJob : null
-      if (!failed && sent) {
-        const topic = topicOf(o, ctx)
-        const dur = duration(ms, w)
-        const footer = render_footer(
-          { ...o, status: "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" },
-          { ...target, folder: `${target.folder} · ${dur}` },
-          usage,
-        )
-        // the duration rides the footer's own line, not a footer of its own:
-        // the footer is the message's last block, and Telegram renders it so
-        const ok = await edit(o, topic, sent.id, sent.body, footer)
-        if (!ok) {
-          // the ⏳ message is gone (deleted, or past the 48 h window): a
-          // fresh ✅ message keeps the turn marked done
-          await send(o, topic, sent.body, footer)
+    const topic = topicOf(o, ctx)
+    const job = makeJob({
+      topic, mergeKey: null, body: "", footer: "",
+      emoji: failed ? "❌" : "✅",
+      run: async (j) => {
+        const sent = textJob ? await textJob : null
+        if (!failed && sent) {
+          const dur = duration(ms, w)
+          const footer = render_footer(
+            { ...o, status: "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" },
+            { ...target, folder: `${target.folder} · ${dur}` },
+            usage,
+          )
+          // the duration rides the footer's own line, not a footer of its own:
+          // the footer is the message's last block, and Telegram renders it so
+          const ok = await edit(o, topic, sent.id, sent.body, footer)
+          if (!ok) {
+            // the ⏳ message is gone (deleted, or past the 48 h window): a
+            // fresh ✅ message keeps the turn marked done
+            await send(o, topic, sent.body, footer)
+          }
+          return
         }
-        return
-      }
-      if (want.includes("turn_done") && !errored) {
-        // a failed turn already said ❌ with its reason; the note would repeat it
-        const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
-        const topic = topicOf(o, ctx)
-        const footer = render_footer({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
-        await post(o, topic, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
-      }
-    }
-    enqueue(o, topicOf(o, ctx), flip)
+        if (want.includes("turn_done") && !errored) {
+          // a failed turn already said ❌ with its reason; the note would repeat it
+          const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
+          const footer = render_footer({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
+          await post(o, topic, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
+        }
+      },
+    })
+    dispatch(sender(o).enqueue(o.chatId, job))
     turns.delete(turn.base)
   } catch (e) { log_error(ctx, "onResponse", e) }
   return
@@ -464,7 +480,7 @@ function shortFolder(cwd) {
 
 // for tests: forget everything, pin the clock and the timers, wait for sends
 export function reset(clock, timers) {
-  turns.clear(); titles.clear(); pending = new Set(); lanes.clear()
+  turns.clear(); titles.clear(); pending = new Set(); queue = null; queueKey = ""
   now = clock ?? (() => Date.now())
   later = timers?.later ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t })
   cancel = timers?.cancel ?? ((t) => clearTimeout(t))
@@ -474,5 +490,10 @@ export function reset(clock, timers) {
 // pending: a flip enqueued while a send was still running is not in the
 // first snapshot.
 export async function settled() {
-  while (pending.size) await Promise.all([...pending].map((j) => j.catch(() => {})))
+  for (;;) {
+    while (pending.size) await Promise.all([...pending].map((j) => j.catch(() => {})))
+    if (!queue) return
+    await queue.settled()
+    if (!pending.size) return
+  }
 }
