@@ -127,20 +127,20 @@ const RICH_CHARS = 32000
 // safe against double-posting (Telegram may have taken the rich one). The
 // answer carries the message's id when Telegram returned one, so a later
 // turn-end can flip the emoji in place (edit).
-export async function send(cfg, topicId, body, footer) {
+export async function send(cfg, to, body, footer) {
   const log = trace(cfg)
   const foot = footer.replaceAll("\n", "<br/>")
   const rich = `${body}\n\n<footer>${foot}</footer>`
   const params = {
-    chat_id: cfg.chatId,
+    chat_id: to.chatId,
     rich_message: { markdown: rich },
   }
-  if (topicId > 0) params.message_thread_id = topicId
+  if (to.topicId > 0) params.message_thread_id = to.topicId
   const r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   if (r.ok) return r
   const plain = [...[...body].slice(0, 3500)].join("") + "\n\n" + footer
-  const p2 = { chat_id: cfg.chatId, text: plain, link_preview_options: { is_disabled: true } }
-  if (topicId > 0) p2.message_thread_id = topicId
+  const p2 = { chat_id: to.chatId, text: plain, link_preview_options: { is_disabled: true } }
+  if (to.topicId > 0) p2.message_thread_id = to.topicId
   return classify("sendMessage", cfg.token, cfg.server, p2, undefined, undefined, log)
 }
 
@@ -150,15 +150,15 @@ export async function send(cfg, topicId, body, footer) {
 // window, far beyond a turn's life. False when Telegram refused (a message
 // the bot didn't send, or one already gone) — the caller then sends a
 // separate note, as the old htb did.
-export async function edit(cfg, topicId, messageId, body, footer) {
+export async function edit(cfg, to, messageId, body, footer) {
   const foot = footer.replaceAll("\n", "<br/>")
   const rich = `${body}\n\n<footer>${foot}</footer>`
   const params = {
-    chat_id: cfg.chatId,
+    chat_id: to.chatId,
     message_id: messageId,
     rich_message: { markdown: rich },
   }
-  if (topicId > 0) params.message_thread_id = topicId
+  if (to.topicId > 0) params.message_thread_id = to.topicId
   const log = trace(cfg)
   const r = await classify("editMessageText", cfg.token, cfg.server, params, undefined, undefined, log)
   return r.ok

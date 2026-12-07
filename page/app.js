@@ -9,8 +9,9 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", token: "", chatId: 0,
-    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [], minInterval: 1000, globalInterval: 33,
+    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org",
+    chat: { chatId: 0, topicId: 0 }, tokens: [], keys: {},
+    details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [], minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -43,12 +44,33 @@
 
   function fill(o) {
     var r = Object.assign({}, DEFAULTS, o && typeof o === "object" ? o : {})
-    r.topics = (r.topics && typeof r.topics === "object" && !Array.isArray(r.topics)) ? Object.assign({}, r.topics) : {}
+    r.chat = normTarget(r.chat)
+    r.tokens = Array.isArray(r.tokens) ? r.tokens.map(String).map(function (x) { return x.trim() }).filter(Boolean) : []
+    r.keys = normKeys(r.keys)
     r.details = Array.isArray(r.details) ? r.details.map(String) : []
     r.subagentDetails = Array.isArray(r.subagentDetails) ? r.subagentDetails.map(String) : []
-    r.chatId = Number(r.chatId) || 0
-    r.defaultTopic = Number(r.defaultTopic) || 0
+    r.minInterval = Number(r.minInterval) >= 0 ? Number(r.minInterval) : 1000
+    r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
     return r
+  }
+  function normTarget(c) {
+    c = c && typeof c === "object" && !Array.isArray(c) ? c : {}
+    var chatId = c.chatId
+    if (typeof chatId === "string") { chatId = chatId.trim(); if (/^-?\d+$/.test(chatId)) chatId = Number(chatId) }
+    else chatId = Number(chatId) || 0
+    return { chatId: chatId === "" ? 0 : chatId, topicId: Number(c.topicId) || 0 }
+  }
+  function normKeys(k) {
+    var out = {}
+    if (!k || typeof k !== "object" || Array.isArray(k)) return out
+    Object.keys(k).forEach(function (name) {
+      var v = k[name] && typeof k[name] === "object" ? k[name] : {}
+      var e = {}
+      if (v.chat) e.chat = normTarget(v.chat)
+      if (Array.isArray(v.tokens)) e.tokens = v.tokens.map(String).map(function (x) { return x.trim() }).filter(Boolean)
+      out[name] = e
+    })
+    return out
   }
 
   function toggle(on, label, fn) {
@@ -109,33 +131,82 @@
     return row
   }
 
-  // one gateway-key → topic mapping, as a row of the table
-  function topicRow(name, i) {
-    var row = el("div", "row trow")
-    var lab = el("label", "", t("Gateway key"))
+  // a comma-separated list field: tokens, shown as one input
+  function listRow(label, list, fn, placeholder) {
+    var row = el("div", "row col")
+    var lab = el("label", "", t(label))
+    var inp = el("input")
+    inp.type = "text"
+    inp.autocomplete = "off"
+    inp.spellcheck = false
+    if (placeholder) inp.placeholder = placeholder
+    inp.value = list.join(", ")
+    inp.addEventListener("input", function () {
+      fn(inp.value.split(",").map(function (x) { return x.trim() }).filter(Boolean))
+      change()
+    })
+    row.append(lab, inp)
+    return row
+  }
+
+  // the target (a user, a channel, or a group, optionally a topic), as three
+  // fields: chat id / @name, topic id, and a label
+  function targetFields(target, onChange) {
+    var wrap = el("div", "row trow")
+    var cid = el("input")
+    cid.type = "text"
+    cid.autocomplete = "off"
+    cid.spellcheck = false
+    cid.placeholder = t("Chat ID or @channel")
+    cid.value = target.chatId == null || target.chatId === 0 ? "" : String(target.chatId)
+    var tid = el("input")
+    tid.type = "number"
+    tid.min = "0"
+    tid.placeholder = t("Topic ID (0 = none)")
+    tid.value = String(target.topicId || "")
+    cid.addEventListener("input", function () {
+      var v = cid.value.trim()
+      target.chatId = v === "" ? 0 : (/^-?\d+$/.test(v) ? Number(v) : v)
+      onChange()
+    })
+    tid.addEventListener("input", function () { target.topicId = Number(tid.value) || 0; onChange() })
+    wrap.append(cid, tid)
+    return wrap
+  }
+
+  // one gateway key's override row: a name, an optional own target, optional
+  // own tokens. Blank fields fall back to the defaults.
+  function keyRow(name) {
+    var row = el("div", "row col keyrow")
+    var head = el("div", "row")
     var name0 = el("input")
     name0.type = "text"
     name0.autocomplete = "off"
     name0.spellcheck = false
     name0.placeholder = "4090"
     name0.value = name
-    var tid = el("input")
-    tid.type = "number"
-    tid.min = "0"
-    tid.placeholder = "3"
-    tid.value = String(draft.topics[name] ?? "")
     var rm = el("button", "quiet", t("Remove"))
     rm.type = "button"
-    rm.addEventListener("click", function () { delete draft.topics[name]; change(); render() })
-    name0.addEventListener("input", function () {
-      var old = draft.topics
-      delete old[name]
-      name = name0.value.trim()
-      if (name) old[name] = Number(tid.value) || 0
+    rm.addEventListener("click", function () { delete draft.keys[name]; change(); render() })
+    head.append(el("span", "name", t("Gateway key")), name0, rm)
+    var entry = draft.keys[name] || {}
+    var body = el("div", "col")
+    body.appendChild(el("div", "row hint", t("Leave the target or tokens blank to use the default.")))
+    var chat = normTarget(entry.chat || { chatId: 0, topicId: 0 })
+    body.appendChild(el("span", "name", t("Target (optional)")))
+    body.appendChild(targetFields(chat, function () {
+      draft.keys[name] = Object.assign({}, draft.keys[name], { chat: normTarget(chat) })
       change()
+    }))
+    body.appendChild(listRow("Tokens (optional)", Array.isArray(entry.tokens) ? entry.tokens : [], function (list) {
+      draft.keys[name] = Object.assign({}, draft.keys[name], { tokens: list })
+    }, "123456:ABC…, 789:XYZ…"))
+    name0.addEventListener("input", function () {
+      var old = draft.keys
+      var v = name0.value.trim()
+      if (v !== name) { old[v] = old[name]; delete old[name]; name = v; change() }
     })
-    tid.addEventListener("input", function () { if (name) draft.topics[name] = Number(tid.value) || 0; change() })
-    row.append(lab, name0, tid, rm)
+    row.append(head, body)
     return row
   }
 
@@ -177,31 +248,32 @@
     ch.appendChild(el("h2", "", t("Telegram")))
     conn.appendChild(ch)
     var box = el("div", "box")
-    box.appendChild(textRow("Bot token", "token", "secret", "123456:ABC…"))
-    box.appendChild(textRow("Chat ID", "chatId", "number", "-1001234567890"))
     box.appendChild(textRow("API server", "server", "text", "https://api.telegram.org"))
-    if (!draft.token || !draft.chatId) box.appendChild(el("div", "row", t("No token yet. Nothing is streamed.")))
+    box.appendChild(el("div", "row hint", t("A user, a channel, or a group. For a forum group, set the topic too.")))
+    box.appendChild(el("span", "name", t("Default target")))
+    box.appendChild(targetFields(draft.chat, function () { draft.chat = normTarget(draft.chat); change() }))
+    box.appendChild(listRow("Bot tokens", draft.tokens, function (list) { draft.tokens = list }, "123456:ABC…, 789:XYZ…"))
+    if (!draft.tokens.length) box.appendChild(el("div", "row", t("No token yet. Nothing is streamed.")))
     conn.appendChild(box)
     root.appendChild(conn)
 
     var tp = el("section")
     var th = el("div", "head")
-    th.appendChild(el("h2", "", t("Topics")))
+    th.appendChild(el("h2", "", t("Per-key overrides")))
     var add = el("button", "primary", t("Add key"))
     add.type = "button"
     add.addEventListener("click", function () {
       var n = 1
-      while (draft.topics["key" + n]) n++
-      draft.topics["key" + n] = 0
+      while (draft.keys["key" + n]) n++
+      draft.keys["key" + n] = {}
       change(); render()
     })
     th.appendChild(add)
     tp.appendChild(th)
     var tbox = el("div", "box")
-    var names = Object.keys(draft.topics)
-    if (!names.length) tbox.appendChild(el("div", "row", t("No key mapped. Every request is dropped.")))
-    names.forEach(function (n) { tbox.appendChild(topicRow(n)) })
-    tbox.appendChild(textRow("Topic for unmapped keys (0 = drop)", "defaultTopic", "number", "0"))
+    tbox.appendChild(el("div", "row hint", t("A key with no override uses the default target and tokens.")))
+    var names = Object.keys(draft.keys)
+    names.forEach(function (n) { tbox.appendChild(keyRow(n)) })
     tp.appendChild(tbox)
     root.appendChild(tp)
 

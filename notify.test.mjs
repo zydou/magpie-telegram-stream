@@ -7,10 +7,9 @@ import { onRequest, onResponse, reset, settled, options } from "./stream.hooks.m
 const o = {
   enabled: true,
   server: "https://tg.example",
-  token: "tok",
-  chatId: -10042,
-  topics: { "4090": 3, mac: 5 },
-  defaultTopic: 0,
+  chat: { chatId: -10042, topicId: 0 },
+  tokens: ["tok"],
+  keys: { "4090": { chat: { chatId: -10042, topicId: 3 } }, mac: { chat: { chatId: -10042, topicId: 5 } } },
   details: ["thinking", "text", "tool_use", "turn_done"],
   minInterval: 0,     // tests run the queue without its real spacing
   globalInterval: 0,
@@ -84,17 +83,20 @@ test("each content block is its own message with its footer, in the key's topic"
   if (!bodies[0].includes("1.2K") || !bodies[0].includes("340")) throw new Error("token counts missing")
 })
 
-test("a key with no topic mapping sends nothing; defaultTopic picks it up", async () => {
-  onRequest(req(), ctx({ key: { id: "k2", name: "unknown" } }))
-  onResponse(reply([{ type: "text", text: "hi" }]), ctx({ key: { id: "k2", name: "unknown" } }))
+test("a key with no own target uses the default; no default target = nothing", async () => {
+  // no default target: a key with no override sends nothing
+  const o2 = { ...o, chat: { chatId: 0, topicId: 0 }, keys: {} }
+  onRequest(req(), ctx({ key: { id: "k2", name: "unknown" }, options: o2 }))
+  onResponse(reply([{ type: "text", text: "hi" }]), ctx({ key: { id: "k2", name: "unknown" }, options: o2 }))
   await settled()
-  if (posted.length !== 0) throw new Error("should send nothing for an unmapped key")
-  const o2 = { ...o, defaultTopic: 9 }
-  const c = ctx({ key: { id: "k2", name: "unknown" }, options: o2 })
+  if (posted.length !== 0) throw new Error("sent with no target at all")
+  // a default target with a topic: an unmapped key falls back to it
+  const o3 = { ...o, chat: { chatId: -10042, topicId: 9 }, keys: {} }
+  const c = ctx({ key: { id: "k2", name: "unknown" }, options: o3 })
   onRequest(req(), c)
   onResponse(reply([{ type: "text", text: "hi" }]), c)
   await settled()
-  if (posted.length !== 2 || posted.some((p) => p.params.message_thread_id !== 9)) throw new Error("defaultTopic not honored")
+  if (posted.length !== 2 || posted.some((p) => p.params.message_thread_id !== 9)) throw new Error("the default target's topic not honored")
 })
 
 test("subagent events are skipped", async () => {
@@ -550,10 +552,10 @@ test("a rate-limited message holds its place: later ones do not overtake it", as
 })
 
 test("topics of one chat send in order (flood control is per chat); different chats run in parallel", async () => {
-  const o2 = { ...o, details: ["text"], topics: { "4090": 3, mac: 5 } }
+  const o2 = { ...o, details: ["text"] }
   const c1 = ctx({ options: o2 })                                   // chat -10042, topic 3
   const c2 = ctx({ options: o2, session: "s2", key: { id: "k2", name: "mac" } }) // same chat, topic 5
-  const c3 = ctx({ options: { ...o2, chatId: -10099 }, session: "s3" })          // another chat
+  const c3 = ctx({ options: { ...o2, keys: { "4090": { chat: { chatId: -10099, topicId: 3 } } } }, session: "s3" }) // another chat
   let release = null
   const gate = new Promise((r) => { release = r })
   const reached = []
@@ -602,6 +604,29 @@ test("the ✅ flip rides the lane too, never overtaking a held message", async (
   const answerAt = seq.findIndex((x) => x === "sendRichMessage")
   if (flipAt < 0) throw new Error("no flip")
   if (seq.length !== 3 || flipAt !== 2) throw new Error(`the flip came before a held send: ${seq.join(" → ")}`)
+})
+
+test("a key's own target and tokens override the defaults; the token rotates across the pool", async () => {
+  const o2 = {
+    ...o,
+    chat: { chatId: -10042, topicId: 0 },
+    tokens: ["d1", "d2"],
+    keys: { "4090": { chat: { chatId: -20099, topicId: 8 }, tokens: ["own1", "own2"] } },
+  }
+  const c = ctx({ options: o2 })
+  const tokens = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot([^/]+)\//)
+    tokens.push(m[1])
+    posted.push({ url: String(url), params: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  onRequest(req(), c)
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "one" }, { type: "text", text: "two" }], usage: {} }), c)
+  await settled()
+  if (posted.some((p) => p.params.chat_id !== -20099 || p.params.message_thread_id !== 8)) throw new Error("the key's own target was not used")
+  if (!tokens.every((t) => t === "own1" || t === "own2")) throw new Error(`wrong token pool: ${tokens}`)
+  if (!tokens.includes("own1") || !tokens.includes("own2")) throw new Error(`the pool did not rotate: ${tokens}`)
 })
 
 test("oversized bodies split at newlines", async () => {

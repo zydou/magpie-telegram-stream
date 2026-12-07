@@ -14,14 +14,17 @@
 // note (✅ done / ❌ failed) — the reply said the turn is over; subagents
 // (ctx.kind) send nothing of their own, and their events are skipped.
 //
-// Which topic a message lands in is the gateway key's: options.topics maps a
-// key's name to a forum topic id, one per client; a key with no mapping goes
-// to defaultTopic, and 0 (the default) drops it.
+// Where a message goes and which bot sends it: options.chat is the default
+// target (a user, a channel, or a group, optionally a forum topic) and
+// options.tokens the bot tokens that send to it, rotating per chat; any
+// gateway key may override either under options.keys[<key name>]. A key
+// with neither override uses the defaults; no target at all drops it.
 import { hasTools, opensTurn, ending, compacting, continuedText, subagent, progressSummary, notificationOnly, background, promptOf, toolResults, truncated, errorText } from "./turn.mjs"
 import { send, edit, split_text } from "./telegram.mjs"
 import { render as render_footer } from "./footer.mjs"
 import { emit as log } from "./debug.mjs"
 import { makeQueue, makeJob } from "./queue.mjs"
+import { targetOf, tokensOf, pickToken } from "./targets.mjs"
 
 // open conversations: base -> { start, seen, busy, waiting, failed }
 //   base   the session the conversation runs in (a subagent shares it, but
@@ -50,10 +53,11 @@ export const defaults = {
   debugFile: "magpie-telegram-stream.jsonl",
   debugFileMax: 10,
   server: "https://api.telegram.org",
-  token: "",
-  chatId: 0,
-  topics: {},
-  defaultTopic: 0,
+  // the default send target, and the bot tokens that send to it
+  chat: { chatId: 0, topicId: 0 },   // a user, a channel, or a group (topicId = forum topic)
+  tokens: [],                        // bot tokens, round-robin per chat
+  // per-key overrides: { "<key name>": { chat: { chatId, topicId }, tokens: [] } }
+  keys: {},
   details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
   // a subagent's own stream: its own type filter, and off when empty
   subagentDetails: [],
@@ -66,9 +70,9 @@ export function options(raw) {
   const o = { ...defaults, ...(raw && typeof raw === "object" ? raw : {}) }
   o.details = Array.isArray(o.details) ? o.details.map(String) : []
   o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
-  o.topics = (o.topics && typeof o.topics === "object" && !Array.isArray(o.topics)) ? o.topics : {}
-  o.chatId = Number(o.chatId) || 0
-  o.defaultTopic = Number(o.defaultTopic) || 0
+  o.tokens = Array.isArray(o.tokens) ? o.tokens.map(String).map((t) => t.trim()).filter(Boolean) : []
+  o.chat = (o.chat && typeof o.chat === "object" && !Array.isArray(o.chat)) ? o.chat : { chatId: 0, topicId: 0 }
+  o.keys = (o.keys && typeof o.keys === "object" && !Array.isArray(o.keys)) ? o.keys : {}
   o.enabled = o.enabled !== false
   o.debug = o.debug === true
   o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
@@ -78,7 +82,7 @@ export function options(raw) {
   return o
 }
 
-const usable = (o) => o.enabled && o.token && o.chatId && (o.details.length || o.subagentDetails.length)
+const usable = (o) => o.enabled && o.tokens.length && (o.details.length || o.subagentDetails.length)
 
 // debug: options.debug turns on the trace in debug.mjs — what each hook was
 // handed, every Bot API call and reply, and the decisions to send nothing.
@@ -104,14 +108,6 @@ function hookCtx(ctx) {
 const names = {
   claude: "Claude Code", "claude-desktop": "Claude Desktop", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode",
   qwen: "Qwen Code", crush: "Crush", goose: "Goose", cursor: "Cursor", kimi: "Kimi Code", pi: "Pi", droid: "Droid",
-}
-
-// topicOf: the forum topic this request's messages land in. The gateway key
-// names the client; its mapping names the topic.
-function topicOf(o, ctx) {
-  const key = ctx?.key?.name ?? ctx?.key?.id ?? ""
-  const t = key ? Number(o.topics[key]) : 0
-  return t > 0 ? t : o.defaultTopic
 }
 
 function prune(t) {
@@ -232,6 +228,18 @@ function sender(o) {
   return queue
 }
 
+// pickFor: the token a message to this chat is sent with. The rotation is
+// per chat, so one chat's traffic stays on one bot for a stretch — a message
+// and its later edit are the same bot's, as editMessageText requires.
+const tokenTurn = new Map()
+function pickFor(o, ctx, chat) {
+  const pool = tokensOf(o, ctx)
+  if (!pool.length) return ""
+  const n = tokenTurn.get(chat) ?? 0
+  tokenTurn.set(chat, n + 1)
+  return pickToken(pool, n)
+}
+
 function dispatch(job) {
   job.catch(() => {}).finally(() => pending.delete(job))
   pending.add(job)
@@ -240,10 +248,10 @@ function dispatch(job) {
 // post: the pieces of one message, sent in order, answering the last id.
 // Callers inside a queue job use it directly; enqueuing from inside a job
 // would wait on itself.
-async function post(o, topic, pieces, footer, emoji) {
+async function post(cfg, to, pieces, footer, emoji) {
   let id = null
   for (const piece of pieces) {
-    const r = await send(o, topic, piece, footer)
+    const r = await send(cfg, to, piece, footer)
     if (r.ok && r.id) id = r.id
   }
   // the sent message's id: the turn-end flips the ⏳ one in place
@@ -252,23 +260,27 @@ async function post(o, topic, pieces, footer, emoji) {
 
 // send_message: queue one message for its chat, in order. mergeKey lets a
 // backed-up queue fold consecutive same-topic tool events into one message.
-function send_message(o, ctx, topic, emoji, body, mergeKey) {
+function send_message(o, ctx, to, emoji, body, mergeKey) {
   const footer = render_footer({ ...o, status: emoji, key_name: o.key_name ?? ctx?.key?.name ?? "" }, ctx.target, ctx.usage)
+  // the token is chosen when the job runs, not when it is queued: a long
+  // backlog should still spread across the pool
   const job = makeJob({
-    topic, mergeKey, body, footer, emoji,
-    run: (j) => post(o, topic, split_text(j.body, RICH_CHARS), j.footer, emoji),
+    topic: to.topicId, mergeKey, body, footer, emoji,
+    run: (j) => {
+      const cfg = { ...o, token: pickFor(o, ctx, to.chatId) }
+      return post(cfg, to, split_text(j.body, RICH_CHARS), j.footer, emoji)
+    },
   })
-  dispatch(sender(o).enqueue(o.chatId, job))
+  dispatch(sender(o).enqueue(String(to.chatId), job))
   return job.promise
 }
 
-function deliver(o, ctx, target, emoji, body, usage, mergeKey = null) {
-  const topic = topicOf(o, ctx)
-  if (!(topic > 0)) return null // a key with no topic: silently nothing
+function deliver(o, ctx, to, target, emoji, body, usage, mergeKey = null) {
+  if (!to) return null // a key with no target: silently nothing
   // a subagent's events say so at the head of the body: they share the
   // conversation's topic, and a reader must be able to tell them apart
   const said = target.sub ? `[sub] ${body}` : body
-  return send_message(o, { ...ctx, target, usage }, topic, emoji, said, mergeKey)
+  return send_message(o, { ...ctx, target, usage }, to, emoji, said, mergeKey)
 }
 
 export function onRequest(rawBody, ctx) {
@@ -276,8 +288,9 @@ export function onRequest(rawBody, ctx) {
     const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody
     const o = options(ctx?.options)
     log(o, "hook", { hook: "onRequest", ctx: hookCtx(ctx), body })
-    if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.token ? "no token" : !o.chatId ? "no chat id" : "no details")
-    if (!(topicOf(o, ctx) > 0)) return skip(o, "request", "no topic for this key")
+    if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.tokens.length ? "no token" : "no details")
+    const to = targetOf(o, ctx)
+    if (!to) return skip(o, "request", "no target for this key")
     // a subagent has a type filter of its own (options.subagentDetails),
     // empty by default: its events are its parent's to summarize
     const isSub = ctx?.kind === "subagent"
@@ -333,7 +346,7 @@ export function onRequest(rawBody, ctx) {
         const q = String(ctx?.query || newestUserText(body)).trim()
         if (q && !continuedText(q) && turn.prompt !== q) {
           turn.prompt = q
-          deliver(o, ctx, target, "💬", q, {})
+          deliver(o, ctx, to, target, "💬", q, {})
         }
       }
       if (want.includes("tool_result")) {
@@ -344,7 +357,7 @@ export function onRequest(rawBody, ctx) {
           const key = r.id || `${r.name}\u0000${r.text}`
           if (turn.sent.has(key)) continue
           turn.sent.add(key)
-          deliver(o, ctx, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
+          deliver(o, ctx, to, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
         }
       }
     }
@@ -363,7 +376,8 @@ export function onResponse(rawReply, ctx) {
     turn.seen = now()
     log(o, "hook", { hook: "onResponse", ctx: hookCtx(ctx), body: reply ?? rawReply })
     if (!usable(o)) return skip(o, "response", "not usable")
-    if (!(topicOf(o, ctx) > 0)) return skip(o, "response", "no topic for this key")
+    const to = targetOf(o, ctx)
+    if (!to) return skip(o, "response", "no target for this key")
     const isSub = ctx?.kind === "subagent"
     const want = isSub ? o.subagentDetails : o.details
     if (isSub && !want.length) return skip(o, "response", "subagent off")
@@ -391,10 +405,10 @@ export function onResponse(rawReply, ctx) {
         if (b.kind === "tool_use") {
           if (!b.name) continue
           const args = JSON.stringify(b.input, null, 2) || "{}"
-          deliver(o, ctx, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage, "tool_use")
+          deliver(o, ctx, to, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage, "tool_use")
         } else if (text) {
           const emoji = kind === "thinking" ? "💭" : "⏳"
-          const job = deliver(o, ctx, target, emoji, text, usage)
+          const job = deliver(o, ctx, to, target, emoji, text, usage)
           if (emoji === "⏳") textJob = job
         }
       }
@@ -407,11 +421,11 @@ export function onResponse(rawReply, ctx) {
     const why = failed ? (errorText(reply, ctx?.protocol) || w.failed) : ""
     let errored = false
     if (want.includes("error") && (failed || why)) {
-      deliver(o, ctx, target, "❌", `❌ ${agent} ${w.failed}\n\`\`\`\n${why}\n\`\`\``, usage)
+      deliver(o, ctx, to, target, "❌", `❌ ${agent} ${w.failed}\n\`\`\`\n${why}\n\`\`\``, usage)
       errored = true
     }
     if (want.includes("truncated") && !failed && truncated(reply, ctx?.protocol))
-      deliver(o, ctx, target, "✂️", `✂️ ${agent} ${w.truncated}`, usage)
+      deliver(o, ctx, to, target, "✂️", `✂️ ${agent} ${w.truncated}`, usage)
     if (!end.done) { turn.waiting = true; return }
     // the turn is over. A reply that streamed a text message (⏳) gets that
     // message edited in place — its emoji flips to ✅, the footer's token
@@ -423,9 +437,8 @@ export function onResponse(rawReply, ctx) {
     // The edit rides the topic's lane too, after every send queued before
     // it, so it can never overtake a message still waiting out a 429.
     const ms = now() - turn.start
-    const topic = topicOf(o, ctx)
     const job = makeJob({
-      topic, mergeKey: null, body: "", footer: "",
+      topic: to.topicId, mergeKey: null, body: "", footer: "",
       emoji: failed ? "❌" : "✅",
       run: async (j) => {
         const sent = textJob ? await textJob : null
@@ -438,11 +451,12 @@ export function onResponse(rawReply, ctx) {
           )
           // the duration rides the footer's own line, not a footer of its own:
           // the footer is the message's last block, and Telegram renders it so
-          const ok = await edit(o, topic, sent.id, sent.body, footer)
+          const cfg = { ...o, token: pickFor(o, ctx, to.chatId) }
+          const ok = await edit(cfg, to, sent.id, sent.body, footer)
           if (!ok) {
             // the ⏳ message is gone (deleted, or past the 48 h window): a
             // fresh ✅ message keeps the turn marked done
-            await send(o, topic, sent.body, footer)
+            await send(cfg, to, sent.body, footer)
           }
           return
         }
@@ -450,11 +464,11 @@ export function onResponse(rawReply, ctx) {
           // a failed turn already said ❌ with its reason; the note would repeat it
           const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
           const footer = render_footer({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
-          await post(o, topic, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
+          await post({ ...o, token: pickFor(o, ctx, to.chatId) }, to, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
         }
       },
     })
-    dispatch(sender(o).enqueue(o.chatId, job))
+    dispatch(sender(o).enqueue(String(to.chatId), job))
     turns.delete(turn.base)
   } catch (e) { log_error(ctx, "onResponse", e) }
   return
@@ -480,7 +494,7 @@ function shortFolder(cwd) {
 
 // for tests: forget everything, pin the clock and the timers, wait for sends
 export function reset(clock, timers) {
-  turns.clear(); titles.clear(); pending = new Set(); queue = null; queueKey = ""
+  turns.clear(); titles.clear(); pending = new Set(); queue = null; queueKey = ""; tokenTurn.clear()
   now = clock ?? (() => Date.now())
   later = timers?.later ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t })
   cancel = timers?.cancel ?? ((t) => clearTimeout(t))
