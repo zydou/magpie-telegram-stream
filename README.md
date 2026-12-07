@@ -23,7 +23,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
-- **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`，`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，按 chat 轮转。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；`chatId` 为 0 = 该 key 丢弃；
+- **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`，`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，发送时轮转取用（多个 bot 分摊限流）。每条消息记下是哪个令牌发的，✅ 原地编辑用同一个令牌——`editMessageText` 只能改自己发的消息。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；`chatId` 为 0 = 该 key 丢弃；
 - **中途接入的会话也能推**：插件在网关重启后（内存轮次清空）或一轮工具循环中途才看到某个会话时，用网关给的 `ctx.query`（最新用户原话）懒开启这一轮——提问补发一次、后续工具结果照常，最终回答同样 ✅；
 - **子代理（`ctx.kind === "subagent"`）默认不进流**——它们的事件属于主对话；勾了「子代理」分区的类型后，它们用自己的 `subagentDetails` 过滤（与主代理独立），消息带 `[sub]` 前缀，轮次也独立；
 - 每条消息 rich 优先（Telegram 原生 `sendRichMessage`，markdown 渲染 + `<footer>` 块），被拒降级 plain——这是唯一安全的重试（Telegram 可能已受理 rich）。
@@ -50,7 +50,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   "debugFileMax": 10,
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "chat": { "chatId": 0, "topicId": 0 },  // 默认发送目标：用户 / 频道 / 群组（群组可带话题 topicId）
-  "tokens": [],                            // Bot 令牌池，按 chat 轮转使用
+  "tokens": [],                            // Bot 令牌池，发送时轮转取用；✅ 编辑复用发送它的令牌
   "keys": {                                // 按网关密钥覆盖（都可省略，省略则用默认）
     "4090": { "chat": { "chatId": -1001234567890, "topicId": 3 }, "tokens": ["789:XYZ…"] }
   },
@@ -110,7 +110,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
 
 ## License
 

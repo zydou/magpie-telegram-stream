@@ -228,9 +228,11 @@ function sender(o) {
   return queue
 }
 
-// pickFor: the token a message to this chat is sent with. The rotation is
-// per chat, so one chat's traffic stays on one bot for a stretch — a message
-// and its later edit are the same bot's, as editMessageText requires.
+// pickFor: the token one send goes out with, rotating through the pool so
+// no single bot's per-chat budget is the only ceiling. Which bot sent a
+// message is remembered on the message's own result (post answers it), and
+// an edit reuses that token — editMessageText only edits a bot's own
+// messages, so the rotation must never decide an edit.
 const tokenTurn = new Map()
 function pickFor(o, ctx, chat) {
   const pool = tokensOf(o, ctx)
@@ -254,8 +256,9 @@ async function post(cfg, to, pieces, footer, emoji) {
     const r = await send(cfg, to, piece, footer)
     if (r.ok && r.id) id = r.id
   }
-  // the sent message's id: the turn-end flips the ⏳ one in place
-  return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
+  // the sent message's id and the bot that sent it: the turn-end flips the
+  // ⏳ one in place, and only the same bot may edit it
+  return emoji === "⏳" && id ? { id, body: pieces.at(-1), token: cfg.token } : null
 }
 
 // send_message: queue one message for its chat, in order. mergeKey lets a
@@ -450,8 +453,10 @@ export function onResponse(rawReply, ctx) {
             usage,
           )
           // the duration rides the footer's own line, not a footer of its own:
-          // the footer is the message's last block, and Telegram renders it so
-          const cfg = { ...o, token: pickFor(o, ctx, to.chatId) }
+          // the footer is the message's last block, so no extra block. The
+          // bot that sent the ⏳ message edits it — the pool's rotation is
+          // for sends, not edits.
+          const cfg = { ...o, token: sent.token }
           const ok = await edit(cfg, to, sent.id, sent.body, footer)
           if (!ok) {
             // the ⏳ message is gone (deleted, or past the 48 h window): a

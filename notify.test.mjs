@@ -629,6 +629,28 @@ test("a key's own target and tokens override the defaults; the token rotates acr
   if (!tokens.includes("own1") || !tokens.includes("own2")) throw new Error(`the pool did not rotate: ${tokens}`)
 })
 
+test("the pool rotates per send; the ✅ edit reuses the token that sent the ⏳ message", async () => {
+  const o2 = { ...o, tokens: ["t1", "t2"] }
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot([^/]+)\/(\w+)$/)
+    calls.push({ token: m[1], method: m[2] })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  for (const session of ["s1", "s2"]) {
+    const c = ctx({ options: o2, session })
+    onRequest(req(), c)
+    onResponse(reply([{ type: "text", text: "answer " + session }]), c)
+    await settled()
+  }
+  const sends = calls.filter((x) => x.method === "sendRichMessage")
+  const edits = calls.filter((x) => x.method === "editMessageText")
+  if (sends.length !== 2 || edits.length !== 2) throw new Error(`expected 2 sends + 2 edits: ${JSON.stringify(calls)}`)
+  if (sends[0].token !== "t1" || sends[1].token !== "t2") throw new Error(`the pool did not rotate: ${sends.map((x) => x.token)}`)
+  if (edits[0].token !== sends[0].token) throw new Error(`edit 1 went out as ${edits[0].token}, but send 1 was ${sends[0].token}`)
+  if (edits[1].token !== sends[1].token) throw new Error(`edit 2 went out as ${edits[1].token}, but send 2 was ${sends[1].token}`)
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")
