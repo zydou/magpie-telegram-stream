@@ -440,6 +440,50 @@ test("subagents follow their own type filter and stream with a [sub] tag; empty,
   if (!after.some((b) => b.includes("parent answer"))) throw new Error("parent's turn was closed by the subagent")
 })
 
+test("a system message after the user's does not hide the turn (captured shape)", async () => {
+  // this client sends [user, system]: the system prompt rides as the last
+  // message, and every request used to read as "no open turn" — nothing
+  // streamed at all until this was fixed
+  const withTrailingSystem = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "今日武汉天气" }] },
+      { role: "system", content: "# Environment\nYou have been invoked…" },
+    ],
+  })
+  const c = ctx()
+  onRequest(withTrailingSystem, c)
+  onResponse(reply([{ type: "text", text: "我来查一下" }]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.startsWith("我来查一下"))) throw new Error("the turn never opened with a trailing system message")
+  if (!bodies.some((b) => b.includes("✅"))) throw new Error("the turn never closed")
+})
+
+test("tool results are found when the newest user message is not the last one", async () => {
+  const o2 = { ...o, details: ["tool_result"] }
+  const c = ctx({ options: o2 })
+  // open the turn first: a tool result rides in on a later request
+  onRequest(req(), c)
+  await settled()
+  posted.length = 0
+  const body = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "output here" }] },
+      { role: "system", content: "# Environment" },
+    ],
+  })
+  onRequest(body, c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.startsWith("📤 **Bash**") && b.includes("output here"))) throw new Error("tool result lost behind a trailing system message")
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")

@@ -29,7 +29,9 @@ export function opensTurn(body, protocol) {
       return last.role === "user" && !codexContext(last.content) && !holds(last.content, [CODEX_SUMMARY])
     }
     case "anthropic": {
-      const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
+      // the newest user message, not the last one: a client may append a
+      // system message after it (captured: a system role last in messages)
+      const last = lastUser(body)
       if (!isObj(last) || last.role !== "user") return false
       if (notificationOnly(body, protocol)) return false
       if (typeof last.content === "string") return true
@@ -41,7 +43,7 @@ export function opensTurn(body, protocol) {
       return Array.isArray(last.parts) && !last.parts.some((p) => isObj(p) && p.functionResponse)
     }
     default: { // chat
-      const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
+      const last = lastUser(body)
       return isObj(last) && last.role === "user"
     }
   }
@@ -228,7 +230,10 @@ const INTERIM = [
   "The agent is being resumed with them and will notify again",
 ]
 
-const lastUser = (body) => Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
+// lastUser: the newest user-role message, wherever it sits. Not simply the
+// last message: some clients (anthropic protocol) append a system message
+// after it, and a tool result is a user message too.
+const lastUser = (body) => Array.isArray(body?.messages) ? body.messages.findLast((m) => isObj(m) && m.role === "user") : undefined
 const resultTexts = (c) => Array.isArray(c) ? c.flatMap((p) => isObj(p) && p.type === "tool_result" ? texts(p.content) : []) : []
 
 // notificationOnly: the newest user message is Claude Code's notification
@@ -262,9 +267,10 @@ export function notificationOnly(body, protocol) {
 export function background(body, protocol) {
   const none = { launched: [], stopped: [], interim: [], agents: {} }
   if (protocol !== "anthropic" || !Array.isArray(body?.messages)) return none
-  const last = body.messages.at(-1)
-  if (!isObj(last) || last.role !== "user") return none
-  const prev = body.messages.at(-2)
+  const i = body.messages.findLastIndex((m) => isObj(m) && m.role === "user")
+  if (i < 0) return none
+  const last = body.messages[i]
+  const prev = body.messages[i - 1]
   const calls = new Map(isObj(prev) && prev.role === "assistant" && Array.isArray(prev.content)
     ? prev.content.filter((p) => isObj(p) && p.type === "tool_use" && (Object.hasOwn(LAUNCHED, p.name) || p.name === "SendMessage")).map((p) => [p.id, p.name]) : [])
   const launched = [], agents = {}
@@ -427,9 +433,12 @@ export function errorText(reply, protocol) {
 }
 
 const stringify = (v) => typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v)
+// prevAssistant: the assistant message before the newest user one — the
+// reply whose tool calls the newest user message's tool results answer
 const prevAssistant = (body) => {
   const msgs = Array.isArray(body?.messages) ? body.messages : []
-  return msgs.at(-2) ?? undefined
+  const i = msgs.findLastIndex((m) => isObj(m) && m.role === "user")
+  return i > 0 ? msgs[i - 1] : undefined
 }
 const callNameById = (msg, id) => {
   if (!isObj(msg) || id == null) return ""
