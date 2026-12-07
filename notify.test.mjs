@@ -1,0 +1,180 @@
+import { test, beforeEach, afterEach } from "bun:test"
+import { onRequest, onResponse, reset, settled, options } from "./stream.hooks.mjs"
+
+const o = {
+  enabled: true,
+  server: "https://tg.example",
+  token: "tok",
+  chatId: -10042,
+  topics: { "4090": 3, mac: 5 },
+  defaultTopic: 0,
+  details: ["thinking", "text", "tool_use", "turn_done"],
+}
+
+const posted = []
+const fake_post = async (url, params) => {
+  posted.push({ url, params })
+  return { status: 200, text: JSON.stringify({ ok: true, result: { message_id: 1 } }) }
+}
+// telegram.mjs's classify takes a post fn; inject through the module under
+// test by swapping send? The hooks call send(o, topic, body, footer) from
+// telegram.mjs. For hook-level tests we fake at the classify level: monkey-
+// patch globalThis fetch instead — the one transport seam the module uses.
+const real_fetch = globalThis.fetch
+function use_fake_fetch() {
+  globalThis.fetch = async (url, init) => {
+    posted.push({ url: String(url), params: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+}
+function use_failing_fetch(status = 429, body = { ok: false, description: "Too Many Requests", parameters: { retry_after: 1 } }) {
+  globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+}
+
+beforeEach(() => { reset(); posted.length = 0; use_fake_fetch() })
+afterEach(() => { globalThis.fetch = real_fetch })
+
+const ctx = (over = {}) => ({
+  options: o,
+  session: "s1",
+  agent: "claude",
+  protocol: "anthropic",
+  cwd: "/home/u/proj",
+  key: { id: "k1", name: "4090" },
+  state: {},
+  ...over,
+})
+
+const req = (last, tools = true) => JSON.stringify({
+  model: "m",
+  tools: tools ? [{ name: "Bash" }] : [],
+  messages: [
+    { role: "user", content: [{ type: "text", text: "fix the bug in the parser" }] },
+    ...(last ? [last] : []),
+  ],
+})
+
+const reply = (content) => JSON.stringify({ type: "message", role: "assistant", content, usage: { input_tokens: 1200, output_tokens: 340, cache_read_input_tokens: 45 } })
+
+test("each content block is its own message with its footer, in the key's topic", async () => {
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse(reply([
+    { type: "thinking", thinking: " hush " },
+    { type: "text", text: " hello " },
+    { type: "tool_use", id: "t1", name: "Bash", input: { cmd: "ls" } },
+  ]), c)
+  await settled()
+  // 💭 + ⏳ + 🔧 — a reply that asks for a tool doesn't end the turn, no ✅
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  const topics = posted.map((p) => p.params.message_thread_id)
+  if (posted.length < 3) throw new Error(`expected >= 3 messages, got ${posted.length}`)
+  if (topics.some((t) => t !== 3)) throw new Error(`topic mismatch: ${topics}`)
+  if (!bodies[0].startsWith("hush") || !bodies[0].includes("💭")) throw new Error(`first body wrong: ${bodies[0]}`)
+  if (!bodies[1].startsWith("hello")) throw new Error(`second body wrong: ${bodies[1]}`)
+  if (!bodies[2].includes("Bash") || !bodies[2].includes("ls")) throw new Error(`tool body wrong: ${bodies[2]}`)
+  if (bodies.some((b) => b.includes("✅"))) throw new Error("done note on a tool reply")
+  // footer carries the title fallback and the token counts
+  if (!bodies[0].includes("fix the bug in the parser")) throw new Error("title fallback missing")
+  if (!bodies[0].includes("1.2K") || !bodies[0].includes("340")) throw new Error("token counts missing")
+})
+
+test("a key with no topic mapping sends nothing; defaultTopic picks it up", async () => {
+  onRequest(req(), ctx({ key: { id: "k2", name: "unknown" } }))
+  onResponse(reply([{ type: "text", text: "hi" }]), ctx({ key: { id: "k2", name: "unknown" } }))
+  await settled()
+  if (posted.length !== 0) throw new Error("should send nothing for an unmapped key")
+  const o2 = { ...o, defaultTopic: 9 }
+  const c = ctx({ key: { id: "k2", name: "unknown" }, options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "hi" }]), c)
+  await settled()
+  if (posted.length !== 2 || posted.some((p) => p.params.message_thread_id !== 9)) throw new Error("defaultTopic not honored")
+})
+
+test("subagent events are skipped", async () => {
+  onRequest(req(), ctx({ kind: "subagent" }))
+  onResponse(reply([{ type: "text", text: "sub" }]), ctx({ kind: "subagent" }))
+  await settled()
+  if (posted.length !== 0) throw new Error("subagent streamed")
+})
+
+test("a reply that asks for a tool keeps the turn; no done note", async () => {
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse(reply([{ type: "tool_use", id: "t9", name: "Bash", input: {} }]), c)
+  await settled()
+  // the tool_use event streams, but no ✅
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (bodies.some((b) => b.includes("✅"))) throw new Error("done note on a tool reply")
+  // the turn continues: the next reply's tool result rides in, then text ends it
+  onRequest(req({ role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: "out" }] }), c)
+  onResponse(reply([{ type: "text", text: "done now" }]), c)
+  await settled()
+  const bodies2 = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies2.some((b) => b.includes("✅"))) throw new Error("no done note after the continuation")
+})
+
+test("a failed turn pushes ❌", async () => {
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse("null", { ...c, success: false })
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.includes("❌"))) throw new Error("no failure note")
+})
+
+test("details gate the stream: text only", async () => {
+  const o2 = { ...o, details: ["text"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([
+    { type: "thinking", thinking: "quiet" },
+    { type: "text", text: "visible" },
+    { type: "tool_use", id: "t", name: "Bash", input: {} },
+  ]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (bodies.some((b) => b.includes("quiet") || b.includes("Bash"))) throw new Error("details not gating")
+  if (!bodies.some((b) => b.startsWith("visible"))) throw new Error("text missing")
+})
+
+test("429 is waited out, then retried — not a fail-fast", async () => {
+  let n = 0
+  globalThis.fetch = async (url, init) => {
+    n++
+    return n < 3
+      ? new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 2 } }), { status: 429, headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const { classify } = await import("./telegram.mjs")
+  const r = await classify("sendMessage", "tok", "https://tg.example", { chat_id: 1, text: "x" }, undefined, (s) => { /* instant */ })
+  await r
+  if (!r.ok) throw new Error(`429 not recovered: ${r.error}`)
+  if (n < 3) throw new Error("no retry happened")
+})
+
+test("options merge with defaults", () => {
+  const merged = options({ token: "t" })
+  if (merged.server !== "https://api.telegram.org") throw new Error("server default wrong")
+  if (merged.enabled !== true) throw new Error("enabled default wrong")
+  if (merged.details.length !== 4) throw new Error("details default wrong")
+})
+
+test("footer: a zero token count drops its label; K drops its .0", async () => {
+  const { render } = await import("./footer.mjs")
+  const f = render(
+    { footerFormat: "⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}", emoji: "", device: "4090" },
+    { session: "s", folder: "~/p", title: "t" },
+    { get: (k) => ({ input_tokens: 43008, cache_read_input_tokens: 0, output_tokens: 7 })[k] },
+  )
+  if (f !== "⬆️43K ⬇️7") throw new Error(`footer wrong: ${f}`)
+})
+
+test("oversized bodies split at newlines", async () => {
+  const { split_text } = await import("./telegram.mjs")
+  const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")
+  const parts = split_text(text, 200)
+  if (parts.length < 5) throw new Error(`too few pieces: ${parts.length}`)
+  if (parts.some((p) => [...p].length > 200)) throw new Error("piece over limit")
+})
