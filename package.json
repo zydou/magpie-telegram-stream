@@ -1,6 +1,6 @@
 {
   "name": "magpie-telegram-stream",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Stream every agent turn behind your magpie gateway into Telegram topics, live: one message per event (thinking, text, tool call), footers with token usage, one topic per gateway key",
   "type": "module",
   "files": [
@@ -25,6 +25,7 @@
     "hooks": "./stream.hooks.mjs",
     "options": {
       "enabled": true,
+      "debug": false,
       "server": "https://api.telegram.org",
       "token": "",
       "chatId": 0,

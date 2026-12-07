@@ -7,6 +7,9 @@
 //     carries ok:false, and hitting the fail-fast first reads a rate limit as
 //     a parse failure and hammers the API forever; the window comes from
 //     parameters.retry_after
+//   - 429 gets its own, larger budget: flood control passes with time, it is
+//     not a failing send, so the wait is repeated FLOOD_RETRIES times and
+//     does not eat the RETRIES attempts transport trouble is held to
 //   - other 4xx fail fast (an API-level rejection; retrying is futile)
 //   - 200 without result means Telegram already accepted the message — a
 //     retry would post it a second time, so that fails fast too
@@ -15,7 +18,8 @@
 // caller's own fallback is separate. Nothing here throws: send() answers
 // { ok, status?, error? }.
 
-const RETRIES = 3
+const RETRIES = 3        // transport trouble, 5xx, an unreadable reply
+const FLOOD_RETRIES = 5  // 429: its own budget — flood control only needs time
 const TIMEOUT_MS = 40_000
 
 async function post(url, params) {
@@ -29,40 +33,55 @@ async function post(url, params) {
 }
 
 // classify: the retry loop, parameterized on the transport and the pause so
-// tests drive it without network or wall clock.
-export async function classify(method, token, server, params, post = post_once, sleep = real_sleep) {
+// tests drive it without network or wall clock. `log` is the caller's debug
+// trace (options.debug): every retry and its wait, as one event object.
+export async function classify(method, token, server, params, post = post_once, sleep = real_sleep, log = null) {
   const url = `${String(server).replace(/\/+$/, "")}/bot${token}/${method}`
+  const trace = typeof log === "function" ? log : null
   let err = ""
-  for (let attempt = 0; attempt < RETRIES; attempt++) {
+  let tries = 0 // transport/5xx/unreadable attempts spent, of RETRIES
+  let floods = 0 // 429 waits spent, of FLOOD_RETRIES
+  for (;;) {
     let status = 0, body
     try {
       ({ status, text: body } = await post(url, params))
     } catch (e) {
+      tries++
       err = String(e?.message ?? e).slice(0, 200)
-      if (attempt + 1 < RETRIES) { sleep(1 + attempt); continue }
-      break
+      trace?.({ event: "retry", method, reason: "transport", tries, error: err })
+      if (tries >= RETRIES) break
+      sleep(1 + tries - 1)
+      continue
     }
     let parsed
     try { parsed = JSON.parse(body) } catch {}
     if (status === 429) {
-      // before the ok:false fail-fast — see the module comment
+      // before the ok:false fail-fast — see the module comment. Its own
+      // budget: a rate limit is time, not a broken send.
       err = String(parsed?.description ?? "flood control").slice(0, 200)
-      if (attempt + 1 < RETRIES) {
-        const p = parsed?.parameters?.retry_after
-        sleep(typeof p === "number" && p >= 0 ? p + 1 : 1 + attempt)
-        continue
-      }
-      break
+      const p = parsed?.parameters?.retry_after
+      const wait = typeof p === "number" && p >= 0 ? p + 1 : 1 + tries + floods
+      trace?.({ event: "retry", method, reason: "429", floods, wait, error: err })
+      if (floods >= FLOOD_RETRIES) break
+      floods++
+      sleep(wait)
+      continue
     }
     if (status >= 500) {
+      tries++
       err = `telegram answered HTTP ${status}`
-      if (attempt + 1 < RETRIES) { sleep(1 + attempt); continue }
-      break
+      trace?.({ event: "retry", method, reason: "5xx", tries, error: err })
+      if (tries >= RETRIES) break
+      sleep(1 + tries - 1)
+      continue
     }
     if (!parsed || typeof parsed !== "object") {
+      tries++
       err = `unparseable reply (HTTP ${status})`
-      if (attempt + 1 < RETRIES) { sleep(1 + attempt); continue }
-      break
+      trace?.({ event: "retry", method, reason: "unparseable", tries, error: err })
+      if (tries >= RETRIES) break
+      sleep(1 + tries - 1)
+      continue
     }
     if (parsed.ok !== true) {
       return { ok: false, error: String(parsed.description ?? body).slice(0, 200) }
@@ -77,6 +96,13 @@ export async function classify(method, token, server, params, post = post_once, 
 }
 const post_once = post
 const real_sleep = (s) => new Promise((r) => setTimeout(r, s * 1000))
+
+// trace: the plugin's debug channel (options.debug) — one `[stream]` line
+// per event on the host's stderr, which magpie logs as `plugin: …`.
+function trace(cfg) {
+  if (cfg?.debug !== true) return null
+  return (e) => { try { console.log(`[stream] ${JSON.stringify(e)}`) } catch {} }
+}
 
 // split_text: the longest prefix of text that fits limit chars, cut at a
 // newline when one sits nearby, everything oversized delivered as pieces.
@@ -108,6 +134,7 @@ const RICH_CHARS = 32000
 // answer carries the message's id when Telegram returned one, so a later
 // turn-end can flip the emoji in place (edit).
 export async function send(cfg, topicId, body, footer) {
+  const log = trace(cfg)
   const foot = footer.replaceAll("\n", "<br/>")
   const rich = `${body}\n\n<footer>${foot}</footer>`
   const params = {
@@ -115,12 +142,13 @@ export async function send(cfg, topicId, body, footer) {
     rich_message: { markdown: rich },
   }
   if (topicId > 0) params.message_thread_id = topicId
-  const r = await classify("sendRichMessage", cfg.token, cfg.server, params)
+  const r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   if (r.ok) return r
+  log?.({ event: "fallback", from: "sendRichMessage", to: "sendMessage", error: r.error })
   const plain = [...[...body].slice(0, 3500)].join("") + "\n\n" + footer
   const p2 = { chat_id: cfg.chatId, text: plain, link_preview_options: { is_disabled: true } }
   if (topicId > 0) p2.message_thread_id = topicId
-  return classify("sendMessage", cfg.token, cfg.server, p2)
+  return classify("sendMessage", cfg.token, cfg.server, p2, undefined, undefined, log)
 }
 
 // edit: rewrite one sent message's rich content in place — the turn-end
@@ -138,6 +166,7 @@ export async function edit(cfg, topicId, messageId, body, footer) {
     rich_message: { markdown: rich },
   }
   if (topicId > 0) params.message_thread_id = topicId
-  const r = await classify("editMessageText", cfg.token, cfg.server, params)
+  const log = trace(cfg)
+  const r = await classify("editMessageText", cfg.token, cfg.server, params, undefined, undefined, log)
   return r.ok
 }

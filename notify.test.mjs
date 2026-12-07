@@ -154,10 +154,65 @@ test("429 is waited out, then retried — not a fail-fast", async () => {
   if (n < 3) throw new Error("no retry happened")
 })
 
+test("429 has its own budget: five waits, then a sixth 429 finally gives up", async () => {
+  const { classify } = await import("./telegram.mjs")
+  const flood = () => new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 0 } }), { status: 429, headers: { "content-type": "application/json" } })
+  let n = 0
+  globalThis.fetch = async () => (++n <= 5 ? flood() : new Response(JSON.stringify({ ok: true, result: { message_id: 7 } }), { status: 200, headers: { "content-type": "application/json" } }))
+  const waits = []
+  const r = await classify("sendMessage", "tok", "https://tg.example", { chat_id: 1, text: "x" }, undefined, (s) => { waits.push(s) })
+  if (!r.ok || r.id !== 7) throw new Error(`429 within its budget not recovered: ${r.error}`)
+  if (n !== 6) throw new Error(`expected 6 calls (5 floods waited out), got ${n}`)
+  if (waits.length !== 5) throw new Error(`expected 5 waits, got ${waits.length}`)
+
+  n = 0
+  globalThis.fetch = async () => { n++; return flood() }
+  const r2 = await classify("sendMessage", "tok", "https://tg.example", { chat_id: 1, text: "x" }, undefined, () => {})
+  if (r2.ok) throw new Error("a sixth 429 should fail the send")
+  if (n !== 6) throw new Error(`expected 6 calls before giving up, got ${n}`)
+})
+
+test("debug off stays quiet; debug on logs the raw input, the rendered message and each result", async () => {
+  const lines = []
+  const real_log = console.log
+  console.log = (...xs) => { lines.push(xs.map(String).join(" ")) }
+  try {
+    const quiet = ctx()
+    onRequest(req(), quiet)
+    onResponse(reply([{ type: "text", text: "quiet" }]), quiet)
+    await settled()
+    if (lines.length) throw new Error(`logged with debug off: ${lines[0]}`)
+
+    const loud = ctx({ options: { ...o, debug: true } })
+    onRequest(req(), loud)
+    onResponse(reply([{ type: "text", text: "loud answer" }]), loud)
+    await settled()
+    const all = lines.join("\n")
+    for (const want of ['"event":"request"', "fix the bug in the parser", '"event":"send"', "loud answer", '"event":"sent"', '"ok":true', '"event":"edit"']) {
+      if (!all.includes(want)) throw new Error(`debug log missing ${want}`)
+    }
+  } finally { console.log = real_log }
+})
+
+test("a send that outlives its retries says so even without debug", async () => {
+  const warns = []
+  const real_warn = console.warn
+  console.warn = (...xs) => { warns.push(xs.map(String).join(" ")) }
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, description: "chat not found" }), { status: 400, headers: { "content-type": "application/json" } })
+    const c = ctx()
+    onRequest(req(), c)
+    onResponse(reply([{ type: "text", text: "x" }]), c)
+    await settled()
+    if (!warns.some((w) => w.includes("send failed"))) throw new Error("a failed send went silent")
+  } finally { console.warn = real_warn }
+})
+
 test("options merge with defaults", () => {
   const merged = options({ token: "t" })
   if (merged.server !== "https://api.telegram.org") throw new Error("server default wrong")
   if (merged.enabled !== true) throw new Error("enabled default wrong")
+  if (merged.debug !== false) throw new Error("debug default wrong")
   if (merged.details.length !== 4) throw new Error("details default wrong")
 })
 

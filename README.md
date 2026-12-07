@@ -42,6 +42,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```jsonc
 {
   "enabled": true,
+  "debug": false,                          // true = 详细日志写进 magpie 日志（见下）
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "token": "123456:ABC…",                  // bot token（@BotFather）
   "chatId": -1001234567890,                // 超级群 id（-100 开头，Topics 已开启）
@@ -55,6 +56,17 @@ magpie plugin add /path/to/magpie-telegram-stream
 - `topics` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；
 - footer 字段：`emoji`、`title`（会话第一条用户消息的前 30 字）、`device`（key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加三个 token 占位符；整行字段全空时该行消失，`【】` 包空值时括号消失；
 - `details` 的 `turn_done` 只管「没有 ⏳ 可翻时的 ❌/✅ 兜底消息」；正常完成总是走原地编辑（`text` 关掉时也走兜底）。
+
+## 调试
+
+打开设置页的「调试日志」（或 `"debug": true`），每条记录以 `[stream] {json}` 的格式写进 magpie 自己的日志（`docker logs` / journalctl 里的 `plugin: …` 行）：
+
+- `request` / `response`：钩子收到的原始请求与完整回复（**原文**；仅单行超过 3.5 MiB 时截断——magpie 的 stderr 读取器以 4 MiB 为单行上限，超了会把这个插件之后的 stderr 整体丢弃）；
+- `skip`：为什么没发（`disabled`、`subagent`、`compacting`、`no topic for this key`……）；
+- `send` / `sent`：渲染出的正文与 footer、每条消息的发送结果（`ok`/`id`/`status`/`error`）；
+- `retry`：每次重试的原因与等待秒数（429 带 `retry_after`）；`edit`：✅ 原地翻转的结果；`error`：钩子捕获的异常堆栈。
+
+发送重试耗尽仍失败时，无论开关是否打开都会留一行 `[stream] send failed (topic N): …` 的 warn。注意容器日志轮转（compose 里的 `max-size`/`max-file`）：debug 全量记录量大，轮转会很快，尽早看日志。
 
 ## 与 htb 的关系
 
@@ -72,7 +84,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 等待重试、footer 零值藏段与 K 缩写、超长分条。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出，开时记录原始输入/渲染结果/发送结果）、重试耗尽后的 warn、footer 零值藏段与 K 缩写、超长分条、原地翻转、edit 拒绝回退。
 
 ## License
 

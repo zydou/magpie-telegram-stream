@@ -44,6 +44,7 @@ let pending = new Set()
 
 export const defaults = {
   enabled: true,
+  debug: false,
   server: "https://api.telegram.org",
   token: "",
   chatId: 0,
@@ -60,10 +61,37 @@ export function options(raw) {
   o.chatId = Number(o.chatId) || 0
   o.defaultTopic = Number(o.defaultTopic) || 0
   o.enabled = o.enabled !== false
+  o.debug = o.debug === true
   return o
 }
 
 const usable = (o) => o.enabled && o.token && o.chatId && o.details.length
+
+// debug: options.debug turns on a detailed trace — the raw hook input, the
+// rendered message and footer, every send/edit result and retry — written as
+// `[stream] <event> <json>` lines on the host's stderr, which magpie logs as
+// `plugin: …`. A raw body may be arbitrarily large; magpie's stderr reader
+// stops at 4 MiB a line (drainStderr), so a lone line over 3.5 MiB is clipped
+// first — beyond it, every later stderr line would be dropped too.
+const LOG_MOST = 3.5 * 1024 * 1024
+function clip(v) {
+  let s
+  if (typeof v === "string") s = v
+  else { try { s = JSON.stringify(v) } catch { s = String(v) } }
+  return s.length > LOG_MOST ? `${s.slice(0, LOG_MOST)}… (clipped, ${s.length} chars)` : s
+}
+function log(o, event, data) {
+  if (!o?.debug) return
+  try { console.log(`[stream] ${JSON.stringify({ event, ...data })}`) } catch {}
+}
+function skip(o, where, why) {
+  log(o, "skip", { where, why })
+  return undefined
+}
+function log_error(ctx, where, e) {
+  if (ctx?.options?.debug !== true) return
+  try { console.log(`[stream] ${JSON.stringify({ event: "error", where, error: String(e?.stack ?? e) })}`) } catch {}
+}
 
 const names = {
   claude: "Claude Code", "claude-desktop": "Claude Desktop", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode",
@@ -183,11 +211,16 @@ function deliver(o, ctx, target, emoji, body, usage) {
   if (!(topic > 0)) return null // a key with no topic: silently nothing
   const footer = render_footer({ ...o, emoji, device: o.device ?? ctx?.key?.name ?? "" }, target, usage)
   const pieces = split_text(body, RICH_CHARS)
+  log(o, "send", { topic, emoji, pieces: pieces.length, body: clip(body), footer })
   const job = (async () => {
     let id = null
     for (const piece of pieces) {
       const r = await send(o, topic, piece, footer)
       if (r.ok && r.id) id = r.id
+      log(o, "sent", { topic, emoji, ok: r.ok, id: r.id ?? null, status: r.status ?? null, error: r.error ?? null })
+      // a send that outlived its retries is worth one line even without
+      // debug: silence was what made failures invisible in the first place
+      if (!r.ok) console.warn(`[stream] send failed (topic ${topic}): ${r.error}`)
     }
     // the sent message's id: the turn-end flips the ⏳ one in place
     return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
@@ -200,12 +233,17 @@ export function onRequest(rawBody, ctx) {
   try {
     const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody
     const o = options(ctx?.options)
-    if (!usable(o) || !(topicOf(o, ctx) > 0)) return undefined
-    if (ctx?.kind === "subagent") return undefined // a subagent's events are its parent's to summarize
-    if (compacting(body, ctx?.protocol)) return undefined
-    if (progressSummary(body, ctx?.protocol)) return undefined
+    log(o, "request", {
+      session: ctx?.session ?? "", agent: ctx?.agent ?? "", protocol: ctx?.protocol ?? "",
+      key: ctx?.key?.name ?? ctx?.key?.id ?? "", kind: ctx?.kind ?? "", raw: clip(rawBody),
+    })
+    if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.token ? "no token" : !o.chatId ? "no chat id" : "no details")
+    if (!(topicOf(o, ctx) > 0)) return skip(o, "request", "no topic for this key")
+    if (ctx?.kind === "subagent") return skip(o, "request", "subagent") // a subagent's events are its parent's to summarize
+    if (compacting(body, ctx?.protocol)) return skip(o, "request", "compacting")
+    if (progressSummary(body, ctx?.protocol)) return skip(o, "request", "progress summary")
     const base = baseOf(ctx)
-    if (!base) return undefined
+    if (!base) return skip(o, "request", "no session")
     const t = now()
     let turn = turns.get(base)
     if (turn?.failed) { cancel(turn.failed.timer); turn.failed = null }
@@ -223,20 +261,22 @@ export function onRequest(rawBody, ctx) {
     const bg = background(body, ctx?.protocol)
     if (bg.stopped.length) return undefined // the notification rides in as its own turn's opener
     return undefined
-  } catch {}
+  } catch (e) { log_error(ctx, "onRequest", e) }
   return undefined
 }
 
 export function onResponse(rawReply, ctx) {
   try {
     const reply = typeof rawReply === "string" && rawReply !== "null" ? JSON.parse(rawReply) : rawReply
+    const o = options(ctx?.options)
     const turn = ctx?.state?.stream?.turn
-    if (!turn || turns.get(turn.base) !== turn) return
+    if (!turn || turns.get(turn.base) !== turn) return skip(o, "response", "no open turn")
     turn.busy = Math.max(0, turn.busy - 1)
     turn.seen = now()
-    const o = options(ctx?.options)
-    if (!usable(o) || !(topicOf(o, ctx) > 0)) return
-    if (ctx?.kind === "subagent") return
+    log(o, "response", { base: turn.base, failed: ctx?.success === false, raw: clip(rawReply) })
+    if (!usable(o)) return skip(o, "response", "not usable")
+    if (!(topicOf(o, ctx) > 0)) return skip(o, "response", "no topic for this key")
+    if (ctx?.kind === "subagent") return skip(o, "response", "subagent")
     const failed = ctx.success === false
     const end = failed ? { done: true, text: "" } : ending(reply, ctx?.protocol)
     const usage = usageOf(reply, ctx?.protocol)
@@ -289,7 +329,14 @@ export function onResponse(rawReply, ctx) {
         // the duration rides the footer's own line, not a footer of its own:
         // the footer is the message's last block, and Telegram renders it so
         const ok = await edit(o, topic, sent.id, sent.body, footer)
-        if (!ok) await send(o, topic, sent.body, render_footer({ ...o, emoji: "✅", device: o.device ?? ctx?.key?.name ?? "" }, { ...target, folder: `${target.folder} · ${dur}` }, usage))
+        log(o, "edit", { topic, id: sent.id, ok })
+        if (!ok) {
+          // the ⏳ message is gone (deleted, or past the 48 h window): a
+          // fresh ✅ message keeps the turn marked done
+          const fallen = await send(o, topic, sent.body, footer)
+          log(o, "sent", { topic, emoji: "✅", ok: fallen.ok, id: fallen.id ?? null, status: fallen.status ?? null, error: fallen.error ?? null })
+          if (!fallen.ok) console.warn(`[stream] done message failed (topic ${topic}): ${fallen.error}`)
+        }
         return
       }
       if (o.details.includes("turn_done")) {
@@ -299,7 +346,7 @@ export function onResponse(rawReply, ctx) {
     })()
     dispatch(flip)
     turns.delete(turn.base)
-  } catch {}
+  } catch (e) { log_error(ctx, "onResponse", e) }
   return
 }
 

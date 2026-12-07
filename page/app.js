@@ -9,7 +9,7 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, server: "https://api.telegram.org", token: "", chatId: 0,
+    enabled: true, debug: false, server: "https://api.telegram.org", token: "", chatId: 0,
     topics: {}, defaultTopic: 0, details: ["thinking", "text", "tool_use", "turn_done"],
     footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
@@ -216,6 +216,16 @@
     fbox.appendChild(el("div", "row hint", t("Fields: {emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
     ft.appendChild(fbox)
     root.appendChild(ft)
+
+    var dg = el("section")
+    var dh = el("div", "head")
+    dh.appendChild(el("h2", "", t("Debug")))
+    dg.appendChild(dh)
+    var dbox = el("div", "box")
+    dbox.appendChild(checkRow("Debug log", draft.debug === true, function (v) { draft.debug = v; change() }))
+    dbox.appendChild(el("div", "row hint", t("Logs the raw hook input, every rendered message and each send/edit result into magpie's log.")))
+    dg.appendChild(dbox)
+    root.appendChild(dg)
 
     root.appendChild(bar)
     renderBar()
