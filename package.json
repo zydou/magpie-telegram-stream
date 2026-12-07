@@ -1,21 +1,18 @@
 {
   "name": "magpie-telegram-stream",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Stream every agent turn behind your magpie gateway into Telegram, live: one rich message per event (thinking, text, tool calls), configurable targets (user, channel, or forum topic), bot-token pools with per-chat pacing, in-place ✅ edits, and footers with token usage",
   "type": "module",
   "files": [
-    "stream.hooks.mjs",
-    "turn.mjs",
-    "telegram.mjs",
-    "footer.mjs",
-    "queue.mjs",
-    "targets.mjs",
-    "debug.mjs",
+    "src/*.mts",
     "page/*.html",
     "page/*.js",
     "page/*.css",
     "README.md"
   ],
+  "scripts": {
+    "test": "bun test && tsc --noEmit"
+  },
   "keywords": [
     "magpie",
     "magpie-gateway",
@@ -25,7 +22,7 @@
   ],
   "license": "MIT",
   "magpie": {
-    "hooks": "./stream.hooks.mjs",
+    "hooks": "./src/hooks.mts",
     "options": {
       "enabled": true,
       "debug": false,
@@ -66,5 +63,9 @@
   },
   "engines": {
     "bun": ">=1.4.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
   }
 }

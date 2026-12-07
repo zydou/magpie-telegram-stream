@@ -1,4 +1,4 @@
-// debug.mjs — the debug trace, a packet capture rather than a story.
+// debug.mts — the debug trace, a packet capture rather than a story.
 //
 // One JSON object a line: {"ts", "type", …}. `type` is what the line is —
 //
@@ -20,11 +20,17 @@ import fs from "node:fs"
 
 const MOST_DEFAULT = 10 // MiB
 
-const sizes = new Map() // file -> bytes written (seeded from disk once)
-const queues = new Map() // file -> the last append, so lines keep their order
-const broken = new Set() // files that failed; their events are dropped
+export interface DebugConfig {
+  debug?: boolean
+  debugFile?: string
+  debugFileMax?: number
+}
 
-export function emit(cfg, type, data) {
+const sizes = new Map<string, number>() // file -> bytes written (seeded from disk once)
+const queues = new Map<string, Promise<void>>() // file -> the last append, so lines keep their order
+const broken = new Set<string>() // files that failed; their events are dropped
+
+export function emit(cfg: DebugConfig | null | undefined, type: string, data: Record<string, unknown>): void {
   if (cfg?.debug !== true) return
   const file = typeof cfg.debugFile === "string" ? cfg.debugFile.trim() : ""
   if (!file || broken.has(file)) return
@@ -32,22 +38,22 @@ export function emit(cfg, type, data) {
   append(file, most, serialize({ ts: new Date().toISOString(), type, ...data }))
 }
 
-// trace: the shape telegram.mjs calls — null unless debug is on.
-export function trace(cfg) {
+// trace: the shape telegram.mts calls — null unless debug is on.
+export function trace(cfg: DebugConfig | null | undefined): ((type: string, data: Record<string, unknown>) => void) | null {
   if (cfg?.debug !== true) return null
   return (type, data) => emit(cfg, type, data)
 }
 
 // flush: for tests — resolves once every queued append has settled.
-export async function flush() {
+export async function flush(): Promise<void> {
   await Promise.all([...queues.values()])
 }
 
-function serialize(v) {
+function serialize(v: unknown): string {
   try { return JSON.stringify(v) } catch { return JSON.stringify({ ts: new Date().toISOString(), type: "error", error: "unserializable event" }) }
 }
 
-function append(file, most, line) {
+function append(file: string, most: number, line: string): void {
   const bytes = Buffer.byteLength(line) + 1
   let size = sizes.get(file)
   if (size === undefined) {
@@ -60,10 +66,10 @@ function append(file, most, line) {
   }
   sizes.set(file, size + bytes)
   const prev = queues.get(file) ?? Promise.resolve()
-  const next = prev.then(() => fs.promises.appendFile(file, line + "\n")).catch((e) => {
+  const next = prev.then(() => fs.promises.appendFile(file, line + "\n")).catch((e: unknown) => {
     if (!broken.has(file)) {
       broken.add(file)
-      try { console.warn(`[stream] debug file ${file} unwritable (${e?.message ?? e}); debug events are dropped`) } catch {}
+      try { console.warn(`[stream] debug file ${file} unwritable (${(e as Error)?.message ?? e}); debug events are dropped`) } catch {}
     }
   })
   queues.set(file, next)

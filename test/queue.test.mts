@@ -1,5 +1,5 @@
 import { test } from "bun:test"
-import { makeQueue, makeJob } from "./queue.mjs"
+import { makeQueue, makeJob } from "../src/queue.mts"
 
 // Real timers with tiny gaps: the rules are about relative spacing, and a
 // fake clock races the concurrent drains' awaits, so real time is truer.

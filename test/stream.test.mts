@@ -2,7 +2,8 @@ import { test, beforeEach, afterEach } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { onRequest, onResponse, reset, settled, options } from "./stream.hooks.mjs"
+import { onRequest, onResponse, reset, settled } from "../src/hooks.mts"
+import { normalize } from "../src/options.mts"
 
 const o = {
   enabled: true,
@@ -154,7 +155,7 @@ test("429 is waited out, then retried — not a fail-fast", async () => {
       ? new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 2 } }), { status: 429, headers: { "content-type": "application/json" } })
       : new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { "content-type": "application/json" } })
   }
-  const { classify } = await import("./telegram.mjs")
+  const { classify } = await import("../src/telegram.mts")
   const r = await classify("sendMessage", "tok", "https://tg.example", { chat_id: 1, text: "x" }, undefined, (s) => { /* instant */ })
   await r
   if (!r.ok) throw new Error(`429 not recovered: ${r.error}`)
@@ -162,7 +163,7 @@ test("429 is waited out, then retried — not a fail-fast", async () => {
 })
 
 test("429 has its own budget: five waits, then a sixth 429 finally gives up", async () => {
-  const { classify } = await import("./telegram.mjs")
+  const { classify } = await import("../src/telegram.mts")
   const flood = () => new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 0 } }), { status: 429, headers: { "content-type": "application/json" } })
   let n = 0
   globalThis.fetch = async () => (++n <= 5 ? flood() : new Response(JSON.stringify({ ok: true, result: { message_id: 7 } }), { status: 200, headers: { "content-type": "application/json" } }))
@@ -196,7 +197,7 @@ test("debug off stays quiet; debug on writes the raw trace to debugFile, not std
     onRequest(req(), loud)
     onResponse(reply([{ type: "text", text: "loud answer" }]), loud)
     await settled()
-    const { flush } = await import("./debug.mjs")
+    const { flush } = await import("../src/debug.mts")
     await flush()
     if (lines.length) throw new Error(`wrote to stderr with debug on: ${lines[0]}`)
     const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
@@ -238,7 +239,7 @@ test("a failed send shows as a reply line carrying Telegram's own words", async 
     onRequest(req(), c)
     onResponse(reply([{ type: "text", text: "x" }]), c)
     await settled()
-    const { flush } = await import("./debug.mjs")
+    const { flush } = await import("../src/debug.mts")
     await flush()
     const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
     const failed = logged.filter((l) => l.type === "reply" && l.body?.ok === false)
@@ -255,7 +256,7 @@ test("the debug file restarts once it passes debugFileMax, which is configurable
     const small = ctx({ options: { ...o, debug: true, debugFile: file, debugFileMax: 1 } })
     onRequest(req(), small)
     await settled()
-    const { flush } = await import("./debug.mjs")
+    const { flush } = await import("../src/debug.mts")
     await flush()
     const logged = fs.readFileSync(file, "utf8").trim().split("\n")
     if (logged.length !== 1) throw new Error(`expected the file restarted at 1 MiB, got ${logged.length} lines`)
@@ -269,7 +270,7 @@ test("the debug file restarts once it passes debugFileMax, which is configurable
     const big = ctx({ options: { ...o, debug: true, debugFile: file2 } })
     onRequest(req(), big)
     await settled()
-    const { flush } = await import("./debug.mjs")
+    const { flush } = await import("../src/debug.mts")
     await flush()
     const text = fs.readFileSync(file2, "utf8")
     if (!text.startsWith("xxxx")) throw new Error("the file was truncated under the cap")
@@ -278,7 +279,7 @@ test("the debug file restarts once it passes debugFileMax, which is configurable
 })
 
 test("options merge with defaults", () => {
-  const merged = options({ token: "t" })
+  const merged = normalize({ token: "t" })
   if (merged.server !== "https://api.telegram.org") throw new Error("server default wrong")
   if (merged.enabled !== true) throw new Error("enabled default wrong")
   if (merged.debug !== false) throw new Error("debug default wrong")
@@ -291,7 +292,7 @@ test("options merge with defaults", () => {
 })
 
 test("footer: a zero token count drops its label; K drops its .0", async () => {
-  const { render } = await import("./footer.mjs")
+  const { render } = await import("../src/footer.mts")
   const f = render(
     { footerFormat: "⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}", status: "", key_name: "4090" },
     { session: "s", folder: "~/p", title: "t" },
@@ -301,7 +302,7 @@ test("footer: a zero token count drops its label; K drops its .0", async () => {
 })
 
 test("footer {model} renders the request's model", async () => {
-  const { render } = await import("./footer.mjs")
+  const { render } = await import("../src/footer.mts")
   const f = render(
     { footerFormat: "🖥{key_name} · {model}", status: "", key_name: "4090" },
     { session: "s", folder: "p", title: "t", model: "claude-opus-5-5" },
@@ -339,7 +340,7 @@ test("a continued session still earns a title from its later prompts", async () 
 })
 
 test("a footer line left with only {status} vanishes", async () => {
-  const { render } = await import("./footer.mjs")
+  const { render } = await import("../src/footer.mts")
   const f = render(
     { footerFormat: "{status}【{title}】\n🖥{key_name} 📁{folder}", status: "🔧", key_name: "4090" },
     { session: "s", folder: "magpie", title: "" },
@@ -679,7 +680,7 @@ test("two tokens let one chat send every minInterval/2, each bot at minInterval"
 })
 
 test("oversized bodies split at newlines", async () => {
-  const { split_text } = await import("./telegram.mjs")
+  const { split_text } = await import("../src/telegram.mts")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")
   const parts = split_text(text, 200)
   if (parts.length < 5) throw new Error(`too few pieces: ${parts.length}`)

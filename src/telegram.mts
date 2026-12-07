@@ -1,4 +1,4 @@
-// telegram.mjs — every Telegram call the plugin makes, straight to the Bot
+// telegram.mts — every Telegram call the plugin makes, straight to the Bot
 // API (server option, api.telegram.org by default). The shapes here follow
 // htb's sender, which a relay worker hardened in production:
 //
@@ -17,14 +17,18 @@
 // A send is retried here only on classes that cannot have delivered; the
 // caller's own fallback is separate. Nothing here throws: send() answers
 // { ok, status?, error? }.
+import { trace } from "./debug.mts"
+import type { BotConfig, SendResult, Target } from "./types.mts"
 
-import { trace } from "./debug.mjs"
-
-const RETRIES = 3        // transport trouble, 5xx, an unreadable reply
-const FLOOD_RETRIES = 5  // 429: its own budget — flood control only needs time
+const RETRIES = 3 // transport trouble, 5xx, an unreadable reply
+const FLOOD_RETRIES = 5 // 429: its own budget — flood control only needs time
 const TIMEOUT_MS = 40_000
 
-async function post(url, params) {
+export type Post = (url: string, params: Record<string, unknown>) => Promise<{ status: number; text: string }>
+export type Sleep = (seconds: number) => Promise<void>
+export type Trace = ((type: string, data: Record<string, unknown>) => void) | null
+
+const post: Post = async (url, params) => {
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -37,28 +41,36 @@ async function post(url, params) {
 // classify: the retry loop, parameterized on the transport and the pause so
 // tests drive it without network or wall clock. `log` is the caller's debug
 // trace (options.debug): each attempt is one call line and its reply line.
-export async function classify(method, token, server, params, post = post_once, sleep = real_sleep, log = null) {
+export async function classify(
+  method: string,
+  token: string,
+  server: string,
+  params: Record<string, unknown>,
+  send: Post = post,
+  sleep: Sleep = real_sleep,
+  log: Trace = null,
+): Promise<SendResult> {
   const url = `${String(server).replace(/\/+$/, "")}/bot${token}/${method}`
-  const trace = typeof log === "function" ? log : null
   let err = ""
   let tries = 0 // transport/5xx/unreadable attempts spent, of RETRIES
   let floods = 0 // 429 waits spent, of FLOOD_RETRIES
   for (;;) {
-    trace?.("call", { method, params })
-    let status = 0, body
+    log?.("call", { method, params })
+    let status = 0
+    let body = ""
     try {
-      ({ status, text: body } = await post(url, params))
+      ({ status, text: body } = await send(url, params))
     } catch (e) {
       tries++
-      err = String(e?.message ?? e).slice(0, 200)
-      trace?.("reply", { method, error: err })
+      err = String((e as Error)?.message ?? e).slice(0, 200)
+      log?.("reply", { method, error: err })
       if (tries >= RETRIES) break
-      sleep(1 + tries - 1)
+      await sleep(1 + tries - 1)
       continue
     }
-    let parsed
+    let parsed: any
     try { parsed = JSON.parse(body) } catch {}
-    trace?.("reply", { method, status, body: parsed ?? body })
+    log?.("reply", { method, status, body: parsed ?? body })
     if (status === 429) {
       // before the ok:false fail-fast — see the module comment. Its own
       // budget: a rate limit is time, not a broken send.
@@ -67,21 +79,21 @@ export async function classify(method, token, server, params, post = post_once, 
       const wait = typeof p === "number" && p >= 0 ? p + 1 : 1 + tries + floods
       if (floods >= FLOOD_RETRIES) break
       floods++
-      sleep(wait)
+      await sleep(wait)
       continue
     }
     if (status >= 500) {
       tries++
       err = `telegram answered HTTP ${status}`
       if (tries >= RETRIES) break
-      sleep(1 + tries - 1)
+      await sleep(1 + tries - 1)
       continue
     }
     if (!parsed || typeof parsed !== "object") {
       tries++
       err = `unparseable reply (HTTP ${status})`
       if (tries >= RETRIES) break
-      sleep(1 + tries - 1)
+      await sleep(1 + tries - 1)
       continue
     }
     if (parsed.ok !== true) {
@@ -95,14 +107,14 @@ export async function classify(method, token, server, params, post = post_once, 
   }
   return { ok: false, error: err || "send failed" }
 }
-const post_once = post
-const real_sleep = (s) => new Promise((r) => setTimeout(r, s * 1000))
+
+const real_sleep: Sleep = (s) => new Promise((r) => setTimeout(r, s * 1000))
 
 // split_text: the longest prefix of text that fits limit chars, cut at a
 // newline when one sits nearby, everything oversized delivered as pieces.
 // Char counts, not bytes — CJK content. htb's shape, ported.
-export function split_text(text, limit) {
-  const chunks = []
+export function split_text(text: string, limit: number): string[] {
+  const chunks: string[] = []
   let rest = text
   while (rest.length) {
     let chunk = [...rest].slice(0, limit).join("")
@@ -117,7 +129,7 @@ export function split_text(text, limit) {
     chunks.push(chunk)
     rest = tail.trim()
   }
-  return chunks.filter((c) => c.trim())
+  return chunks.filter((c) => c.trim() !== "")
 }
 
 const RICH_CHARS = 32000
@@ -127,11 +139,11 @@ const RICH_CHARS = 32000
 // safe against double-posting (Telegram may have taken the rich one). The
 // answer carries the message's id when Telegram returned one, so a later
 // turn-end can flip the emoji in place (edit).
-export async function send(cfg, to, body, footer) {
+export async function send(cfg: BotConfig, to: Target, body: string, footer: string): Promise<SendResult> {
   const log = trace(cfg)
   const foot = footer.replaceAll("\n", "<br/>")
   const rich = `${body}\n\n<footer>${foot}</footer>`
-  const params = {
+  const params: Record<string, unknown> = {
     chat_id: to.chatId,
     rich_message: { markdown: rich },
   }
@@ -139,7 +151,7 @@ export async function send(cfg, to, body, footer) {
   const r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   if (r.ok) return r
   const plain = [...[...body].slice(0, 3500)].join("") + "\n\n" + footer
-  const p2 = { chat_id: to.chatId, text: plain, link_preview_options: { is_disabled: true } }
+  const p2: Record<string, unknown> = { chat_id: to.chatId, text: plain, link_preview_options: { is_disabled: true } }
   if (to.topicId > 0) p2.message_thread_id = to.topicId
   return classify("sendMessage", cfg.token, cfg.server, p2, undefined, undefined, log)
 }
@@ -150,10 +162,10 @@ export async function send(cfg, to, body, footer) {
 // window, far beyond a turn's life. False when Telegram refused (a message
 // the bot didn't send, or one already gone) — the caller then sends a
 // separate note, as the old htb did.
-export async function edit(cfg, to, messageId, body, footer) {
+export async function edit(cfg: BotConfig, to: Target, messageId: number, body: string, footer: string): Promise<boolean> {
   const foot = footer.replaceAll("\n", "<br/>")
   const rich = `${body}\n\n<footer>${foot}</footer>`
-  const params = {
+  const params: Record<string, unknown> = {
     chat_id: to.chatId,
     message_id: messageId,
     rich_message: { markdown: rich },

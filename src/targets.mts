@@ -1,4 +1,4 @@
-// targets.mjs — where a message goes and which bot sends it.
+// targets.mts — where a message goes and which bot sends it.
 //
 // A gateway key's stream lands in one target: a private chat, a channel, or
 // a group — a group may also name a forum topic. Targets and bot tokens have
@@ -11,22 +11,28 @@
 //
 // A target's chatId may be a number (-100… for a supergroup/channel) or a
 // "@channelusername" string; Telegram takes either in chat_id.
+import type { HookContext, KeyOverride, Options, Target } from "./types.mts"
+
+type TargetOptions = Pick<Options, "chat" | "keys">
+
+const keyName = (ctx?: HookContext): string => ctx?.key?.name ?? ctx?.key?.id ?? ""
+const ownOf = (o: Pick<Options, "keys">, ctx?: HookContext): KeyOverride | null => {
+  const key = keyName(ctx)
+  const own = key && o.keys && typeof o.keys === "object" ? o.keys[key] : null
+  return own && typeof own === "object" ? own : null
+}
 
 // targetOf: the { chatId, topicId } a key's messages go to, or null when the
 // key has no target at all (0 = drop, as before).
-export function targetOf(o, ctx) {
-  const key = ctx?.key?.name ?? ctx?.key?.id ?? ""
-  const own = key && o.keys && typeof o.keys === "object" ? o.keys[key] : null
-  const t = pickTarget(own?.chat) ?? pickTarget(o.chat)
-  if (!t) return null
+export function targetOf(o: TargetOptions, ctx?: HookContext): Target | null {
+  const t = pickTarget(ownOf(o, ctx)?.chat) ?? pickTarget(o.chat)
   return t
 }
 
 // tokensOf: the bot tokens a key may send with, its own if it named any,
 // else the defaults. Round-robin is applied by the caller (pickToken).
-export function tokensOf(o, ctx) {
-  const key = ctx?.key?.name ?? ctx?.key?.id ?? ""
-  const own = key && o.keys && typeof o.keys === "object" ? o.keys[key] : null
+export function tokensOf(o: Pick<Options, "tokens" | "keys">, ctx?: HookContext): string[] {
+  const own = ownOf(o, ctx)
   const ownTokens = pickTokens(own?.tokens)
   if (ownTokens.length) return ownTokens
   return pickTokens(o.tokens)
@@ -34,31 +40,31 @@ export function tokensOf(o, ctx) {
 
 // pickToken: one token from the pool, rotating — a send is spread across the
 // pool so one bot's per-chat budget is not the only ceiling. The rotation
-// lives per chat (one chat's traffic stays on one bot for a while, keeping a
-// message's edit on the bot that sent it), keyed by chat in the caller.
-export function pickToken(pool, n) {
+// lives per key per chat in the sender; an edit reuses the sending token.
+export function pickToken(pool: string[], n: number): string {
   if (!pool.length) return ""
-  return pool[((n % pool.length) + pool.length) % pool.length]
+  return pool[((n % pool.length) + pool.length) % pool.length]!
 }
 
-function pickTarget(v) {
+function pickTarget(v: unknown): Target | null {
   if (!v || typeof v !== "object") return null
-  const chatId = normChat(v.chatId)
+  const t = v as Record<string, unknown>
+  const chatId = normChat(t.chatId)
   if (chatId === null) return null
   // topic 1 is the forum's General topic, and Telegram rejects an explicit
   // message_thread_id=1 ("message thread not found"): 0 and 1 both mean
   // "no thread" here
-  const topicId = Number(v.topicId)
+  const topicId = Number(t.topicId)
   return { chatId, topicId: topicId > 1 ? topicId : 0 }
 }
 
-function pickTokens(v) {
+function pickTokens(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   return v.map((t) => String(t ?? "").trim()).filter(Boolean)
 }
 
 // normChat: a numeric id (as a number or numeric string) or an @username.
-function normChat(v) {
+function normChat(v: unknown): number | string | null {
   if (typeof v === "number" && Number.isFinite(v) && v !== 0) return v
   if (typeof v === "string") {
     const s = v.trim()

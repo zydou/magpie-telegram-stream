@@ -1,10 +1,11 @@
-// queue.mjs — the outbound send queue.
+// queue.mts — the outbound send queue.
 //
-// Telegram's flood control is per chat, not per topic: every topic of one
-// supergroup spends the same "about 1 message a second" budget (a group
-// takes no more than 20 a minute), so sending topics in parallel just hits
-// 429 sooner. The queue therefore keeps one FIFO per chat, drained one job
-// at a time with a gap between them, and every chat also shares a global
+// Telegram's flood control is per bot per chat, not per topic: every topic of
+// one supergroup spends the same bot's "about 1 message a second" budget (a
+// group takes no more than 20 a minute), and each bot token has a budget of
+// its own. The queue therefore keeps one FIFO per chat, drained one job at a
+// time with a gap between them — the gap divided by the job's token pool, so
+// N bots let a chat go N times as fast — and every chat also shares a global
 // spacing so a burst across many chats stays under the bot's per-second
 // budget. This is the shape grammY's transformer-throttler uses (a per-chat
 // Bottleneck.Group chained to a global Bottleneck).
@@ -15,26 +16,54 @@
 // reorders — the merged job keeps the earlier position — and only jobs not
 // yet started merge. A job with no mergeKey never merges.
 //
-// A job is { topic, mergeKey, body, footer, emoji, run(job) }. enqueue
+// A job is { topic, mergeKey, body, footer, emoji, pool, run(job) }. enqueue
 // answers a promise that settles when the job has run (or been merged).
 
 // A rich message takes up to 32768 UTF-8 characters and 500 blocks
 // (bots/api/rich-messages.md). A merged body must stay under both: RICH_CHARS
-// in stream.hooks.mjs is the split limit for one body, and each tool event is
-// one fenced code block, so MERGE_JOBS caps how many may fold together.
+// in sender.mts is the split limit for one body, and each tool event is one
+// fenced code block, so MERGE_JOBS caps how many may fold together.
 const MERGE_MOST = 32000 // chars; the rich text limit minus room for the footer
 const MERGE_JOBS = 100 // fenced blocks; well under the 500-block limit
 
-export function makeQueue({ pause, gap, globalGap, clock } = {}) {
-  const sleep = pause ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+export interface Job<T = unknown> {
+  topic: number
+  mergeKey: string | null
+  body: string
+  footer: string
+  emoji: string
+  pool: number
+  merged: number
+  run: (job: Job<T>) => T | Promise<T>
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason: unknown) => void
+}
+
+export interface QueueOptions {
+  pause?: (ms: number) => Promise<void>
+  gap?: (job: Job) => number
+  globalGap?: () => number
+  clock?: () => number
+}
+
+export interface Queue {
+  enqueue(chat: string, job: Job<any>): Promise<unknown>
+  settled(): Promise<void>
+}
+
+interface Lane { items: Job<any>[]; busy: boolean; next: number }
+
+export function makeQueue({ pause, gap, globalGap, clock }: QueueOptions = {}): Queue {
+  const sleep = pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const now = clock ?? (() => Date.now())
   const laneGap = gap ?? (() => 1000) // ms between a chat's messages
   const globalSpacing = globalGap ?? (() => 1000 / 30) // ms across all chats
-  const lanes = new Map() // chat -> { items, busy, next }
+  const lanes = new Map<string, Lane>() // chat -> lane
   let globalNext = 0
-  const running = new Set()
+  const running = new Set<Promise<unknown>>()
 
-  function enqueue(chat, job) {
+  function enqueue(chat: string, job: Job<any>): Promise<unknown> {
     let lane = lanes.get(chat)
     if (!lane) { lane = { items: [], busy: false, next: 0 }; lanes.set(chat, lane) }
     // merge into the job queued behind the running one, so a burst of tool
@@ -53,7 +82,7 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
     return job.promise
   }
 
-  async function drain(chat, lane) {
+  async function drain(chat: string, lane: Lane): Promise<void> {
     if (lane.busy) return
     lane.busy = true
     try {
@@ -62,12 +91,12 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
         // not both read a stale globalNext and fire together. The gap is
         // read from the job about to run: a job carrying N bot tokens may
         // start every gap/N, because each bot has its own per-chat budget.
-        const head = lane.items[0]
+        const head = lane.items[0]!
         const start = Math.max(now(), lane.next, globalNext)
         lane.next = start + laneGap(head)
         globalNext = start + globalSpacing()
         if (start > now()) await sleep(start - now())
-        const job = lane.items.shift()
+        const job = lane.items.shift()!
         const p = Promise.resolve().then(() => job.run(job))
         running.add(p)
         try { job.resolve(await p) } catch (e) { job.reject(e) }
@@ -80,9 +109,9 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
   }
 
   // settled: every queued and running job has finished — for tests
-  async function settled() {
+  async function settled(): Promise<void> {
     for (;;) {
-      const busy = running.size > 0 || [...lanes.values()].some((l) => l.busy || l.items.length)
+      const busy = running.size > 0 || [...lanes.values()].some((l) => l.busy || l.items.length > 0)
       if (!busy) return
       await sleep(0)
     }
@@ -93,8 +122,19 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
 
 // job: the queue's unit, with the promise its caller may await. run(job)
 // reads job.body at run time, so a merge reaches the send.
-export function makeJob({ topic, mergeKey = null, body, footer, emoji, pool = 1, run }) {
-  let resolve, reject
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+export interface JobInit<T> {
+  topic: number
+  mergeKey?: string | null
+  body: string
+  footer: string
+  emoji: string
+  pool?: number
+  run: (job: Job<T>) => T | Promise<T>
+}
+
+export function makeJob<T = unknown>({ topic, mergeKey = null, body, footer, emoji, pool = 1, run }: JobInit<T>): Job<T> {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
   return { topic, mergeKey, body, footer, emoji, pool, run, promise, resolve, reject, merged: 1 }
 }

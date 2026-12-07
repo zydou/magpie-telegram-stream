@@ -1,0 +1,105 @@
+// types.mts — the plugin's own structures. Protocol JSON (a request's body,
+// a reply) stays `unknown` at the boundary: four APIs with their own shapes,
+// narrowed where each field is read. These types describe what the plugin
+// itself builds and passes around.
+
+export type Protocol = "chat" | "responses" | "anthropic" | "gemini"
+
+export interface HookKey { id?: string; name?: string }
+
+export interface HookContext {
+  protocol?: Protocol | string
+  model?: string
+  stream?: boolean
+  path?: string
+  origin?: string
+  key?: HookKey
+  agent?: string
+  caller?: { agent?: string; name?: string; via?: string }
+  session?: string
+  cwd?: string
+  query?: string
+  kind?: string
+  options?: unknown
+  state?: { stream?: { turn?: Turn } } & Record<string, unknown>
+  success?: boolean
+  signal?: AbortSignal
+}
+
+// where a message goes: a numeric id or an @username, and a forum topic
+// (0 = no thread; topic 1, the General topic, is normalized to 0)
+export interface Target { chatId: number | string; topicId: number }
+
+export interface KeyOverride { chat?: unknown; tokens?: unknown }
+
+// the plugin's settings, after normalize() — every field has a value
+export interface Options {
+  enabled: boolean
+  debug: boolean
+  debugFile: string
+  debugFileMax: number
+  server: string
+  chat: unknown
+  tokens: string[]
+  keys: Record<string, KeyOverride>
+  details: string[]
+  subagentDetails: string[]
+  minInterval: number
+  globalInterval: number
+  footerFormat: string
+  // set per message by the sender; a user may also set them
+  status?: string
+  key_name?: string
+  lang?: string
+}
+
+export type DetailKind = "prompt" | "thinking" | "text" | "tool_use" | "tool_result" | "error" | "truncated" | "turn_done"
+
+// token counts: an object of counts, or a get() lookup (the footer takes both)
+export type Usage = Record<string, number | undefined> | { get(k: string): number | undefined }
+
+// what the footer names about a message beyond its status and usage
+export interface FooterTarget {
+  session: string
+  title: string
+  model: string
+  folder: string
+  cwd?: string
+  sub?: boolean
+}
+
+// one open conversation, keyed by its base (session, subagent bucket)
+export interface Turn {
+  base: string
+  start: number
+  seen: number
+  sent: Set<string> // tool results already streamed in this turn
+  prompt?: string // the user's question already streamed
+}
+
+// a message the Bot API accepted: its id, its last piece's body, and the
+// token that sent it (an edit must use the same bot)
+export interface SentMessage { id: number; body: string; token: string }
+
+export interface SendResult { ok: boolean; status?: number; id?: number; error?: string }
+
+export interface BotConfig {
+  token: string
+  server: string
+  debug?: boolean
+  debugFile?: string
+  debugFileMax?: number
+}
+
+export interface Bot {
+  send(cfg: BotConfig, to: Target, body: string, footer: string): Promise<SendResult>
+  edit(cfg: BotConfig, to: Target, messageId: number, body: string, footer: string): Promise<boolean>
+}
+
+// what one send needs from the request context: the key that pays for the
+// tokens, and the footer's own facts
+export interface SendContext {
+  key?: HookKey
+  target: FooterTarget
+  usage: Usage
+}

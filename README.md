@@ -21,7 +21,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **按 chat 串行发送，按 bot 分摊节奏**：Telegram 的限流是按 **bot 在每个 chat** 算的——同一超级群的所有话题共享这个 bot 在该 chat 的「约 1 条/秒」配额，但每个 token 各有独立配额。同一 chat 的消息按产出顺序排队发出，`minInterval` 是**每个 bot** 的间隔：一个 chat 用 N 个令牌时，实际每条间隔为 `minInterval / N`（默认 1000ms、2 个令牌 = 0.5s 一条）。所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
 - **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 32000 字 / 100 个代码块——rich message 的上限是 32768 字 / 500 block），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
-- **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
+- **完成 = 原地编辑**：回复不再要工具即一轮结束（`src/request.mts` / `src/reply.mts` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
 - **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`（0 或 1 = 默认的 General 话题，发送时不传 thread），`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，发送时轮转取用（多个 bot 分摊限流）。每条消息记下是哪个令牌发的，✅ 原地编辑用同一个令牌——`editMessageText` 只能改自己发的消息。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；`chatId` 为 0 = 该 key 丢弃；
 - **中途接入的会话也能推**：插件在网关重启后（内存轮次清空）或一轮工具循环中途才看到某个会话时，用网关给的 `ctx.query`（最新用户原话）懒开启这一轮——提问补发一次、后续工具结果照常，最终回答同样 ✅；
@@ -67,6 +67,25 @@ magpie plugin add /path/to/magpie-telegram-stream
 - `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
 - `subagentDetails` 是子代理自己的类型过滤（同样的取值，空 = 子代理什么都不发）。子代理的事件落在同一话题里、带 `[sub]` 前缀、独立成轮（它的结束不翻转主对话的 ⏳）；
 
+## 代码结构
+
+插件用 TypeScript（`.mts`）写，Bun 直接运行，**没有构建步骤**；`tsc --noEmit` 只做类型检查。
+
+| 文件               | 职责 |
+| ------------------ | ---- |
+| `src/hooks.mts`    | 网关入口（`magpie.hooks` 指向它），持有唯一的 stream 实例 |
+| `src/stream.mts`   | 钩子逻辑：轮次的开启/结束、标题、prompt / tool_result、✅ 原地翻转 |
+| `src/sender.mts`   | 发送层：队列生命周期、令牌轮转、footer 组装 |
+| `src/queue.mts`    | 每个 chat 一条 FIFO，按令牌池摊薄节奏，积压合并 |
+| `src/telegram.mts` | Bot API 客户端：重试、429、rich→plain、超长分条 |
+| `src/request.mts`  | 请求侧协议解析（chat / responses / anthropic / gemini） |
+| `src/reply.mts`    | 回复侧解析：内容块、usage、轮次结束判定、截断与错误 |
+| `src/options.mts`  | 设置的默认值与归一化 |
+| `src/targets.mts`  | 发送目标与令牌池的选择（默认 / 按 key 覆盖） |
+| `src/footer.mts`   | 页脚渲染 |
+| `src/debug.mts`    | JSONL 抓包式调试日志 |
+| `page/`            | 设置页（原生 JS，无构建） |
+
 ## 调试
 
 打开设置页的「调试日志」（或 `"debug": true`），事件写进 `debugFile`（默认 `magpie-telegram-stream.jsonl`）——**抓包式**，不做加工：原始的东西原样嵌入，不发明事件类型、不转述错误。
@@ -107,7 +126,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 ## 测试
 
 ```sh
-bun test
+bun run test   # bun test && tsc --noEmit
 ```
 
 钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、按令牌池摊薄节奏、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。

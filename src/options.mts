@@ -1,0 +1,53 @@
+// options.mts — the plugin's settings: every field defaulted and coerced, so
+// the rest of the code never sees a missing or mistyped one.
+import type { KeyOverride, Options } from "./types.mts"
+
+export const defaults: Options = {
+  enabled: true,
+  debug: false,
+  debugFile: "magpie-telegram-stream.jsonl",
+  debugFileMax: 10,
+  server: "https://api.telegram.org",
+  // the default send target, and the bot tokens that send to it
+  chat: { chatId: 0, topicId: 0 }, // a user, a channel, or a group (topicId = forum topic)
+  tokens: [], // bot tokens, round-robin per chat
+  // per-key overrides: { "<key name>": { chat: { chatId, topicId }, tokens: [] } }
+  keys: {},
+  details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  // a subagent's own stream: its own type filter, and off when empty
+  subagentDetails: [],
+  minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
+  globalInterval: 33, // ms across all chats, ~30/s (0 = off)
+  footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+}
+
+const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []
+const obj = (v: unknown): Record<string, unknown> =>
+  v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {}
+const ms = (v: unknown, fallback: number): number => {
+  const n = Number(v)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+export function normalize(raw: unknown): Options {
+  const r = obj(raw)
+  const o = { ...defaults, ...r } as Options
+  o.details = Array.isArray(o.details) ? o.details.map(String) : []
+  o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
+  o.tokens = strings(o.tokens)
+  o.chat = o.chat && typeof o.chat === "object" && !Array.isArray(o.chat) ? o.chat : { chatId: 0, topicId: 0 }
+  o.keys = o.keys && typeof o.keys === "object" && !Array.isArray(o.keys) ? o.keys as Record<string, KeyOverride> : {}
+  o.enabled = o.enabled !== false
+  o.debug = o.debug === true
+  o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
+  o.debugFileMax = Number(o.debugFileMax) > 0 ? Number(o.debugFileMax) : 10
+  o.minInterval = ms(o.minInterval, 1000)
+  o.globalInterval = ms(o.globalInterval, 33)
+  return o
+}
+
+// usable: the stream is on, it has a bot to send with, and at least one of
+// the two type filters would send something
+export const usable = (o: Options): boolean =>
+  o.enabled && o.tokens.length > 0 && (o.details.length > 0 || o.subagentDetails.length > 0)

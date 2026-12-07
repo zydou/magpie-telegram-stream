@@ -1,5 +1,5 @@
 import { test } from "bun:test"
-import { targetOf, tokensOf, pickToken } from "./targets.mjs"
+import { targetOf, tokensOf, pickToken } from "../src/targets.mts"
 
 const key = (name) => ({ key: { id: "id-" + name, name } })
 
