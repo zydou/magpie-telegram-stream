@@ -484,6 +484,45 @@ test("tool results are found when the newest user message is not the last one", 
   if (!bodies.some((b) => b.startsWith("📤 **Bash**") && b.includes("output here"))) throw new Error("tool result lost behind a trailing system message")
 })
 
+test("lazy open: a conversation met mid-tool-loop still streams, and closes", async () => {
+  // no earlier onRequest: the plugin met this session while a tool loop ran
+  const c = ctx({ query: "查一下武汉天气", options: { ...o, details: ["prompt", "text", "tool_result", "turn_done"] } })
+  const midLoop = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "查一下武汉天气" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "sunny" }] },
+    ],
+  })
+  onRequest(midLoop, c)
+  onRequest(midLoop, c) // a retried request must not repeat the prompt or the result
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (bodies.filter((b) => b.startsWith("查一下武汉天气\n\n<footer>")).length !== 1) throw new Error("the lazy prompt streamed wrong")
+  if (bodies.filter((b) => b.startsWith("📤")).length !== 1) throw new Error("the tool result streamed wrong")
+  // the model answers without a tool: the turn closes with an in-place ✅
+  posted.length = 0
+  onResponse(reply([{ type: "text", text: "武汉今天晴" }]), c)
+  await settled()
+  const after = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!after.some((b) => b.includes("✅"))) throw new Error("a lazily opened turn never closed")
+})
+
+test("lazy open does not fire on a notification or with no query", async () => {
+  const notif = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>…</task-notification>" }] },
+    ],
+  })
+  onRequest(notif, ctx({ query: "" }))
+  await settled()
+  if (posted.length !== 0) throw new Error("a notification opened a turn")
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")

@@ -254,8 +254,16 @@ export function onRequest(rawBody, ctx) {
     const t = now()
     let turn = turns.get(base)
     if (turn?.failed) { cancel(turn.failed.timer); turn.failed = null }
-    const opens = hasTools(body, ctx?.protocol) && opensTurn(body, ctx?.protocol)
-    if (opens) {
+    const hasT = hasTools(body, ctx?.protocol)
+    const notif = notificationOnly(body, ctx?.protocol)
+    const opens = hasT && opensTurn(body, ctx?.protocol)
+    // lazy open: the plugin met this conversation mid-turn — a gateway
+    // restart forgot the open turns, or it was installed while a tool loop
+    // ran. The newest user-authored words magpie found (ctx.query) are the
+    // turn's title, and they stream once so the topic isn't missing the
+    // question the answer replies to. A notification is not those words.
+    const lazy = !opens && !turn && hasT && !notif && want.length > 0
+    if (opens || lazy) {
       // the user's own words: the title candidate, and a turn opens anew.
       // A compaction summary is not those words — but it stays in the
       // history of every later request, so only the candidate itself is
@@ -270,7 +278,7 @@ export function onRequest(rawBody, ctx) {
       prune(t)
     }
     if (turn) { turn.busy++; turn.seen = t; if (ctx.state) ctx.state.stream = { turn } }
-    if (notificationOnly(body, ctx?.protocol)) return undefined
+    if (notif) return undefined
     const bg = background(body, ctx?.protocol)
     if (bg.stopped.length) return undefined // the notification rides in as its own turn's opener
     // The user's question and the tool results ride in with the request, so
@@ -285,7 +293,7 @@ export function onRequest(rawBody, ctx) {
         folder: shortFolder(ctx?.cwd ?? ""),
         sub: isSub,
       }
-      if (opens && want.includes("prompt")) {
+      if ((opens || lazy) && want.includes("prompt")) {
         const q = String(ctx?.query || newestUserText(body)).trim()
         if (q && !continuedText(q) && turn.prompt !== q) {
           turn.prompt = q
