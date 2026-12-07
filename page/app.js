@@ -184,7 +184,7 @@
     var tid = el("input")
     tid.type = "number"
     tid.min = "0"
-    tid.placeholder = t("Topic ID (0 = none)")
+    tid.placeholder = t("Topic ID (0/1 = General)")
     tid.value = String(target.topicId || "")
     cid.addEventListener("input", function () {
       var v = cid.value.trim()

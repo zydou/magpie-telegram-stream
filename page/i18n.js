@@ -9,7 +9,7 @@
     "API server": { zh: "API 服务器", "zh-TW": "API 伺服器", ja: "APIサーバー", de: "API-Server" },
     "Default target": { zh: "默认发送目标", "zh-TW": "預設傳送目標", ja: "既定の送信先", de: "Standardziel" },
     "Chat ID or @channel": { zh: "聊天 ID 或 @频道", "zh-TW": "聊天 ID 或 @頻道", ja: "チャット ID または @チャンネル", de: "Chat-ID oder @Kanal" },
-    "Topic ID (0 = none)": { zh: "话题 ID（0 = 无）", "zh-TW": "話題 ID（0 = 無）", ja: "トピック ID（0 でなし）", de: "Themen-ID (0 = keine)" },
+    "Topic ID (0/1 = General)": { zh: "话题 ID（0/1 = 默认话题）", "zh-TW": "話題 ID（0/1 = 預設話題）", ja: "トピック ID（0/1 = 一般）", de: "Themen-ID (0/1 = Allgemein)" },
     "A user, a channel, or a group. For a forum group, set the topic too.": { zh: "可以是用户、频道或群组。群组若开启话题，再填话题 ID。", "zh-TW": "可以是使用者、頻道或群組。群組若開啟話題，再填話題 ID。", ja: "ユーザー・チャンネル・グループのいずれか。フォーラムのグループならトピックも指定します。", de: "Ein Nutzer, ein Kanal oder eine Gruppe. Bei einer Forum-Gruppe auch das Thema angeben." },
     "Bot tokens": { zh: "Bot 令牌", "zh-TW": "Bot 權杖", ja: "Bot トークン", de: "Bot-Token" },
     "Add token": { zh: "添加令牌", "zh-TW": "新增權杖", ja: "トークンを追加", de: "Token hinzufügen" },

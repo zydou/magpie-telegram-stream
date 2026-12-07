@@ -45,7 +45,11 @@ function pickTarget(v) {
   if (!v || typeof v !== "object") return null
   const chatId = normChat(v.chatId)
   if (chatId === null) return null
-  return { chatId, topicId: Number(v.topicId) > 0 ? Number(v.topicId) : 0 }
+  // topic 1 is the forum's General topic, and Telegram rejects an explicit
+  // message_thread_id=1 ("message thread not found"): 0 and 1 both mean
+  // "no thread" here
+  const topicId = Number(v.topicId)
+  return { chatId, topicId: topicId > 1 ? topicId : 0 }
 }
 
 function pickTokens(v) {

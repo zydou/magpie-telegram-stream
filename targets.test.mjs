@@ -23,6 +23,12 @@ test("targetOf: a user, a channel by @name, a group with no topic, a topic", () 
   }
 })
 
+test("targetOf: topic 1 is the General topic and becomes no thread", () => {
+  const got = targetOf({ chat: { chatId: -100987, topicId: 1 }, keys: {} }, key("k"))
+  if (!got || got.topicId !== 0) throw new Error(`topic 1 should mean General: ${JSON.stringify(got)}`)
+  if (targetOf({ chat: { chatId: -100987, topicId: 2 }, keys: {} }, key("k")).topicId !== 2) throw new Error("topic 2 should stay")
+})
+
 test("targetOf: chatId 0 or empty means no target (drop)", () => {
   if (targetOf({ chat: { chatId: 0 }, keys: {} }, key("k")) !== null) throw new Error("0 should drop")
   if (targetOf({ chat: {}, keys: {} }, key("k")) !== null) throw new Error("empty should drop")
