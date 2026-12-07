@@ -10,9 +10,11 @@
 
   var DEFAULTS = {
     enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", token: "", chatId: 0,
-    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [],
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
+  // the subagent section reuses these, leaving "subagent" out: it has no
+  // meaning there (that list is what a subagent sends)
   var DETAILS = [
     ["prompt", "Prompt"],
     ["thinking", "Thinking"],
@@ -22,7 +24,6 @@
     ["error", "Errors"],
     ["truncated", "Truncation"],
     ["turn_done", "Done note"],
-    ["subagent", "Subagents"],
   ]
 
   var saved = null // the options as the plugin has them
@@ -44,6 +45,7 @@
     var r = Object.assign({}, DEFAULTS, o && typeof o === "object" ? o : {})
     r.topics = (r.topics && typeof r.topics === "object" && !Array.isArray(r.topics)) ? Object.assign({}, r.topics) : {}
     r.details = Array.isArray(r.details) ? r.details.map(String) : []
+    r.subagentDetails = Array.isArray(r.subagentDetails) ? r.subagentDetails.map(String) : []
     r.chatId = Number(r.chatId) || 0
     r.defaultTopic = Number(r.defaultTopic) || 0
     return r
@@ -205,7 +207,7 @@
 
     var st = el("section")
     var sh = el("div", "head")
-    sh.appendChild(el("h2", "", t("What to stream")))
+    sh.appendChild(el("h2", "", t("Main agent")))
     st.appendChild(sh)
     var sbox = el("div", "box")
     DETAILS.forEach(function (d) {
@@ -216,6 +218,21 @@
     })
     st.appendChild(sbox)
     root.appendChild(st)
+
+    var ss = el("section")
+    var ssh = el("div", "head")
+    ssh.appendChild(el("h2", "", t("Subagents")))
+    ss.appendChild(ssh)
+    var ssbox = el("div", "box")
+    ssbox.appendChild(el("div", "row hint", t("A subagent's events share the conversation's topic and carry a [sub] tag. All off = subagents send nothing.")))
+    DETAILS.forEach(function (d) {
+      ssbox.appendChild(checkRow(d[1], draft.subagentDetails.includes(d[0]), function (v) {
+        draft.subagentDetails = v ? draft.subagentDetails.concat(d[0]) : draft.subagentDetails.filter(function (x) { return x !== d[0] })
+        change()
+      }))
+    })
+    ss.appendChild(ssbox)
+    root.appendChild(ss)
 
     var ft = el("section")
     var fh = el("div", "head")

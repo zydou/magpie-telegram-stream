@@ -22,7 +22,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
 - **key → 话题绑定**：每个客户端用不同 gateway key，`topics` 表把 key 名映射到超级群的话题 id；没映射的 key 走 `defaultTopic`（0 = 直接丢弃）；
-- **子代理（`ctx.kind === "subagent"`）不进流**——它们的事件属于主对话；
+- **子代理（`ctx.kind === "subagent"`）默认不进流**——它们的事件属于主对话；勾了「子代理」分区的类型后，它们用自己的 `subagentDetails` 过滤（与主代理独立），消息带 `[sub]` 前缀，轮次也独立；
 - 每条消息 rich 优先（Telegram 原生 `sendRichMessage`，markdown 渲染 + `<footer>` 块），被拒降级 plain——这是唯一安全的重试（Telegram 可能已受理 rich）。
 
 ## 安装
@@ -51,13 +51,15 @@ magpie plugin add /path/to/magpie-telegram-stream
   "topics": { "4090": 3, "mac": 5 },       // gateway key 名 → 话题 id
   "defaultTopic": 0,                       // 没映射的 key：0 = 丢弃
   "details": ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  "subagentDetails": [],                   // 子代理的类型过滤，空 = 不发
   "footerFormat": "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}"
 }
 ```
 
 - `topics` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；
 - footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
-- `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）、`subagent` 子代理事件（带 `[sub]` 前缀，独立成轮，不影响主对话）；
+- `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
+- `subagentDetails` 是子代理自己的类型过滤（同样的取值，空 = 子代理什么都不发）。子代理的事件落在同一话题里、带 `[sub]` 前缀、独立成轮（它的结束不翻转主对话的 ⏳）；
 
 ## 调试
 
@@ -102,7 +104,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、footer 零值藏段与 K 缩写、超长分条、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、key→topic 映射、无映射 key 丢弃、defaultTopic、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
 
 ## License
 

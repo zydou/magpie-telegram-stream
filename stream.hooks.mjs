@@ -54,12 +54,15 @@ export const defaults = {
   topics: {},
   defaultTopic: 0,
   details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  // a subagent's own stream: its own type filter, and off when empty
+  subagentDetails: [],
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
 }
 
 export function options(raw) {
   const o = { ...defaults, ...(raw && typeof raw === "object" ? raw : {}) }
   o.details = Array.isArray(o.details) ? o.details.map(String) : []
+  o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
   o.topics = (o.topics && typeof o.topics === "object" && !Array.isArray(o.topics)) ? o.topics : {}
   o.chatId = Number(o.chatId) || 0
   o.defaultTopic = Number(o.defaultTopic) || 0
@@ -70,7 +73,7 @@ export function options(raw) {
   return o
 }
 
-const usable = (o) => o.enabled && o.token && o.chatId && o.details.length
+const usable = (o) => o.enabled && o.token && o.chatId && (o.details.length || o.subagentDetails.length)
 
 // debug: options.debug turns on the trace in debug.mjs — what each hook was
 // handed, every Bot API call and reply, and the decisions to send nothing.
@@ -239,10 +242,11 @@ export function onRequest(rawBody, ctx) {
     log(o, "hook", { hook: "onRequest", ctx: hookCtx(ctx), body })
     if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.token ? "no token" : !o.chatId ? "no chat id" : "no details")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "request", "no topic for this key")
-    // a subagent's own stream is off by default (its parent summarizes it);
-    // with the subagent detail on, its events stream with a [sub] tag
+    // a subagent has a type filter of its own (options.subagentDetails),
+    // empty by default: its events are its parent's to summarize
     const isSub = ctx?.kind === "subagent"
-    if (isSub && !o.details.includes("subagent")) return skip(o, "request", "subagent")
+    const want = isSub ? o.subagentDetails : o.details
+    if (isSub && !want.length) return skip(o, "request", "subagent off")
     if (compacting(body, ctx?.protocol)) return skip(o, "request", "compacting")
     if (progressSummary(body, ctx?.protocol)) return skip(o, "request", "progress summary")
     const base = baseOf(ctx)
@@ -272,7 +276,7 @@ export function onRequest(rawBody, ctx) {
     // The user's question and the tool results ride in with the request, so
     // they stream from here — deduped by content id, because a retried
     // request carries the same prompt and the same results again.
-    if (turn && o.details.length) {
+    if (turn && want.length) {
       const target = {
         session: String(ctx?.session ?? base),
         // a subagent keeps its own bucket, and its own title with it
@@ -281,14 +285,14 @@ export function onRequest(rawBody, ctx) {
         folder: shortFolder(ctx?.cwd ?? ""),
         sub: isSub,
       }
-      if (opens && o.details.includes("prompt")) {
+      if (opens && want.includes("prompt")) {
         const q = String(ctx?.query || newestUserText(body)).trim()
         if (q && !continuedText(q) && turn.prompt !== q) {
           turn.prompt = q
           deliver(o, ctx, target, "💬", q, {})
         }
       }
-      if (o.details.includes("tool_result")) {
+      if (want.includes("tool_result")) {
         for (const r of toolResults(body, ctx?.protocol)) {
           // the call's id names one run; the same call repeated in a retried
           // request is the same result, while two calls with equal output
@@ -317,7 +321,8 @@ export function onResponse(rawReply, ctx) {
     if (!usable(o)) return skip(o, "response", "not usable")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "response", "no topic for this key")
     const isSub = ctx?.kind === "subagent"
-    if (isSub && !o.details.includes("subagent")) return skip(o, "response", "subagent")
+    const want = isSub ? o.subagentDetails : o.details
+    if (isSub && !want.length) return skip(o, "response", "subagent off")
     const failed = ctx.success === false
     const end = failed ? { done: true, text: "" } : ending(reply, ctx?.protocol)
     const usage = usageOf(reply, ctx?.protocol)
@@ -337,7 +342,7 @@ export function onResponse(rawReply, ctx) {
     if (!failed) {
       for (const b of blocks(reply, ctx?.protocol)) {
         const kind = b.kind === "thinking" ? "thinking" : b.kind === "tool_use" ? "tool_use" : "text"
-        if (!o.details.includes(kind)) continue
+        if (!want.includes(kind)) continue
         const text = String(b.text ?? "").trim()
         if (b.kind === "tool_use") {
           if (!b.name) continue
@@ -357,11 +362,11 @@ export function onResponse(rawReply, ctx) {
     const w = words(ctx?.options?.lang)
     const why = failed ? (errorText(reply, ctx?.protocol) || w.failed) : ""
     let errored = false
-    if (o.details.includes("error") && (failed || why)) {
+    if (want.includes("error") && (failed || why)) {
       deliver(o, ctx, target, "❌", `❌ ${agent} ${w.failed}\n\`\`\`\n${why}\n\`\`\``, usage)
       errored = true
     }
-    if (o.details.includes("truncated") && !failed && truncated(reply, ctx?.protocol))
+    if (want.includes("truncated") && !failed && truncated(reply, ctx?.protocol))
       deliver(o, ctx, target, "✂️", `✂️ ${agent} ${w.truncated}`, usage)
     if (!end.done) { turn.waiting = true; return }
     // the turn is over. A reply that streamed a text message (⏳) gets that
@@ -392,7 +397,7 @@ export function onResponse(rawReply, ctx) {
         }
         return
       }
-      if (o.details.includes("turn_done") && !errored) {
+      if (want.includes("turn_done") && !errored) {
         // a failed turn already said ❌ with its reason; the note would repeat it
         const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
         await deliver(o, ctx, target, failed ? "❌" : "✅", `${note}\n${w.took} ${duration(ms, w)}`, usage)

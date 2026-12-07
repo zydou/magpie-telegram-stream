@@ -281,6 +281,7 @@ test("options merge with defaults", () => {
   if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
   if (merged.debugFileMax !== 10) throw new Error("debugFileMax default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")
+  if (!Array.isArray(merged.subagentDetails) || merged.subagentDetails.length !== 0) throw new Error("subagentDetails default wrong")
 })
 
 test("footer: a zero token count drops its label; K drops its .0", async () => {
@@ -407,29 +408,35 @@ test("truncated notes a reply cut at max_tokens", async () => {
   if (!bodies.some((b) => b.includes("✂️"))) throw new Error("no truncation note")
 })
 
-test("subagents stream with a [sub] tag when their detail is on; off, they send nothing", async () => {
-  // off: nothing
+test("subagents follow their own type filter and stream with a [sub] tag; empty, they send nothing", async () => {
+  // off: subagentDetails empty (the default), nothing
   const off = ctx({ kind: "subagent" })
   onRequest(req(), off)
   onResponse(reply([{ type: "text", text: "sub" }]), off)
   await settled()
-  if (posted.length !== 0) throw new Error("subagent streamed with its detail off")
+  if (posted.length !== 0) throw new Error("subagent streamed with its filter empty")
 
-  // on: its own messages, tagged, and its end doesn't touch the parent's turn
-  const o2 = { ...o, details: ["text", "subagent"] }
+  // on, and only its text: thinking is off for the subagent even though the
+  // main agent has it on
+  const o2 = { ...o, details: ["thinking", "text"], subagentDetails: ["text"] }
   const parent = ctx({ options: o2 })
   onRequest(req(), parent)
   const sub = ctx({ options: o2, kind: "subagent" })
   onRequest(req({ role: "user", content: [{ type: "text", text: "sub task" }] }), sub)
-  onResponse(reply([{ type: "text", text: "sub answer" }]), sub)
+  onResponse(reply([
+    { type: "thinking", thinking: "sub thoughts" },
+    { type: "text", text: "sub answer" },
+  ]), sub)
   await settled()
   const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
   if (!bodies.some((b) => b.includes("[sub] sub answer"))) throw new Error("subagent not tagged")
+  if (bodies.some((b) => b.includes("sub thoughts"))) throw new Error("subagent thinking slipped past its own filter")
   // the parent's turn is still open: its reply now streams and flips
   posted.length = 0
-  onResponse(reply([{ type: "text", text: "parent answer" }]), parent)
+  onResponse(reply([{ type: "thinking", thinking: "parent thoughts" }, { type: "text", text: "parent answer" }]), parent)
   await settled()
   const after = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!after.some((b) => b.includes("parent thoughts"))) throw new Error("the main agent lost its thinking")
   if (!after.some((b) => b.includes("parent answer"))) throw new Error("parent's turn was closed by the subagent")
 })
 
