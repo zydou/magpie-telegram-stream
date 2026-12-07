@@ -50,14 +50,14 @@ magpie plugin add /path/to/magpie-telegram-stream
   "chatId": -1001234567890,                // 超级群 id（-100 开头，Topics 已开启）
   "topics": { "4090": 3, "mac": 5 },       // gateway key 名 → 话题 id
   "defaultTopic": 0,                       // 没映射的 key：0 = 丢弃
-  "details": ["thinking", "text", "tool_use", "turn_done"],
-  "footerFormat": "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}"
+  "details": ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  "footerFormat": "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}"
 }
 ```
 
 - `topics` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；
-- footer 字段：`emoji`、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`device`（key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加三个 token 占位符；整行字段全空时该行消失，`【】` 包空值时括号消失；
-- `details` 的 `turn_done` 只管「没有 ⏳ 可翻时的 ❌/✅ 兜底消息」；正常完成总是走原地编辑（`text` 关掉时也走兜底）。
+- footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
+- `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）、`subagent` 子代理事件（带 `[sub]` 前缀，独立成轮，不影响主对话）；
 
 ## 调试
 

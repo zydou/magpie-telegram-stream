@@ -10,10 +10,20 @@
 
   var DEFAULTS = {
     enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", token: "", chatId: 0,
-    topics: {}, defaultTopic: 0, details: ["thinking", "text", "tool_use", "turn_done"],
-    footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+    topics: {}, defaultTopic: 0, details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+    footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
-  var DETAILS = [["thinking", "Thinking"], ["text", "Text"], ["tool_use", "Tool calls"]]
+  var DETAILS = [
+    ["prompt", "Prompt"],
+    ["thinking", "Thinking"],
+    ["text", "Text"],
+    ["tool_use", "Tool calls"],
+    ["tool_result", "Tool results"],
+    ["error", "Errors"],
+    ["truncated", "Truncation"],
+    ["turn_done", "Done note"],
+    ["subagent", "Subagents"],
+  ]
 
   var saved = null // the options as the plugin has them
   var draft = null // what the page shows
@@ -213,7 +223,7 @@
     ft.appendChild(fh)
     var fbox = el("div", "box")
     fbox.appendChild(areaRow("Footer format", "footerFormat", DEFAULTS.footerFormat))
-    fbox.appendChild(el("div", "row hint", t("Fields: {emoji} {title} {model} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
+    fbox.appendChild(el("div", "row hint", t("Fields: {status} {title} {model} {key_name} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
     ft.appendChild(fbox)
     root.appendChild(ft)
 

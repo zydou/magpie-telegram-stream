@@ -18,8 +18,8 @@ function fmt_token(v) {
 // fields: the values one message's footer may name.
 export function fields(o, target, usage) {
   const f = {
-    emoji: o.emoji ?? "",
-    device: o.device ?? "",
+    status: o.status ?? "",
+    key_name: o.key_name ?? "",
     folder: target.folder || target.session || "",
     session: target.session ?? "",
     cwd: target.cwd ?? "",
@@ -74,9 +74,9 @@ export function render(o, target, usage) {
   for (const raw of String(o.footerFormat ?? "").split("\n")) {
     const line = clean(raw, f)
     if (!line) continue
-    // a line holding nothing but {emoji} (its 【】 title went empty) would
+    // a line holding nothing but {status} (its 【】 title went empty) would
     // just repeat the body's own icon: it vanishes with the title
-    if (raw.includes("{emoji}") && !clean(raw.replaceAll("{emoji}", ""), f)) continue
+    if (raw.includes("{status}") && !clean(raw.replaceAll("{status}", ""), f)) continue
     lines.push(line)
   }
   return lines.join("\n")

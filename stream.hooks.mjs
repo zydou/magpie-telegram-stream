@@ -17,7 +17,7 @@
 // Which topic a message lands in is the gateway key's: options.topics maps a
 // key's name to a forum topic id, one per client; a key with no mapping goes
 // to defaultTopic, and 0 (the default) drops it.
-import { hasTools, opensTurn, ending, compacting, continuedText, subagent, progressSummary, notificationOnly, background } from "./turn.mjs"
+import { hasTools, opensTurn, ending, compacting, continuedText, subagent, progressSummary, notificationOnly, background, promptOf, toolResults, truncated, errorText } from "./turn.mjs"
 import { send, edit, split_text } from "./telegram.mjs"
 import { render as render_footer } from "./footer.mjs"
 import { emit as log } from "./debug.mjs"
@@ -53,8 +53,8 @@ export const defaults = {
   chatId: 0,
   topics: {},
   defaultTopic: 0,
-  details: ["thinking", "text", "tool_use", "turn_done"],
-  footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+  details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
 }
 
 export function options(raw) {
@@ -111,7 +111,12 @@ function prune(t) {
   for (const [k, v] of titles) if (t - v.seen > STALE) titles.delete(k)
 }
 
-const baseOf = (ctx) => ctx?.session || (ctx?.agent && ctx?.cwd ? `${ctx.agent}|${ctx.cwd}` : "")
+const baseOf = (ctx) => {
+  const b = ctx?.session || (ctx?.agent && ctx?.cwd ? `${ctx.agent}|${ctx.cwd}` : "")
+  // a subagent runs its own turn inside the conversation: a bucket of its
+  // own, so its end neither flips the parent's ⏳ nor closes its turn
+  return b && ctx?.kind === "subagent" ? `${b}|sub` : b
+}
 
 const newestUserText = (body) => {
   const msgs = Array.isArray(body?.messages) ? body.messages : []
@@ -209,8 +214,11 @@ function dispatch(job) {
 function deliver(o, ctx, target, emoji, body, usage) {
   const topic = topicOf(o, ctx)
   if (!(topic > 0)) return null // a key with no topic: silently nothing
-  const footer = render_footer({ ...o, emoji, device: o.device ?? ctx?.key?.name ?? "" }, target, usage)
-  const pieces = split_text(body, RICH_CHARS)
+  const footer = render_footer({ ...o, status: emoji, key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
+  // a subagent's events say so at the head of the body: they share the
+  // conversation's topic, and a reader must be able to tell them apart
+  const said = target.sub ? `[sub] ${body}` : body
+  const pieces = split_text(said, RICH_CHARS)
   const job = (async () => {
     let id = null
     for (const piece of pieces) {
@@ -231,7 +239,10 @@ export function onRequest(rawBody, ctx) {
     log(o, "hook", { hook: "onRequest", ctx: hookCtx(ctx), body })
     if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : !o.token ? "no token" : !o.chatId ? "no chat id" : "no details")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "request", "no topic for this key")
-    if (ctx?.kind === "subagent") return skip(o, "request", "subagent") // a subagent's events are its parent's to summarize
+    // a subagent's own stream is off by default (its parent summarizes it);
+    // with the subagent detail on, its events stream with a [sub] tag
+    const isSub = ctx?.kind === "subagent"
+    if (isSub && !o.details.includes("subagent")) return skip(o, "request", "subagent")
     if (compacting(body, ctx?.protocol)) return skip(o, "request", "compacting")
     if (progressSummary(body, ctx?.protocol)) return skip(o, "request", "progress summary")
     const base = baseOf(ctx)
@@ -239,16 +250,18 @@ export function onRequest(rawBody, ctx) {
     const t = now()
     let turn = turns.get(base)
     if (turn?.failed) { cancel(turn.failed.timer); turn.failed = null }
-    if (hasTools(body, ctx?.protocol) && opensTurn(body, ctx?.protocol)) {
+    const opens = hasTools(body, ctx?.protocol) && opensTurn(body, ctx?.protocol)
+    if (opens) {
       // the user's own words: the title candidate, and a turn opens anew.
       // A compaction summary is not those words — but it stays in the
       // history of every later request, so only the candidate itself is
       // judged, never the whole session (a continued session used to get
-      // no title at all).
+      // no title at all). A subagent's prompt titles its own bucket.
       const q = ctx?.query || newestUserText(body)
       if (q && !continuedText(q)) titles.set(base, { text: firstWords(q), seen: t })
       if (turn) turn.start = t
       else turn = { base, start: t, busy: 0, waiting: false, failed: null }
+      turn.sent = new Set() // tool results already streamed in this turn
       turns.set(base, turn)
       prune(t)
     }
@@ -256,6 +269,37 @@ export function onRequest(rawBody, ctx) {
     if (notificationOnly(body, ctx?.protocol)) return undefined
     const bg = background(body, ctx?.protocol)
     if (bg.stopped.length) return undefined // the notification rides in as its own turn's opener
+    // The user's question and the tool results ride in with the request, so
+    // they stream from here — deduped by content id, because a retried
+    // request carries the same prompt and the same results again.
+    if (turn && o.details.length) {
+      const target = {
+        session: String(ctx?.session ?? base),
+        // a subagent keeps its own bucket, and its own title with it
+        title: titles.get(base)?.text ?? "",
+        model: String(ctx?.model ?? ""),
+        folder: shortFolder(ctx?.cwd ?? ""),
+        sub: isSub,
+      }
+      if (opens && o.details.includes("prompt")) {
+        const q = String(ctx?.query || newestUserText(body)).trim()
+        if (q && !continuedText(q) && turn.prompt !== q) {
+          turn.prompt = q
+          deliver(o, ctx, target, "💬", q, {})
+        }
+      }
+      if (o.details.includes("tool_result")) {
+        for (const r of toolResults(body, ctx?.protocol)) {
+          // the call's id names one run; the same call repeated in a retried
+          // request is the same result, while two calls with equal output
+          // (two `ls`) are two results
+          const key = r.id || `${r.name}\u0000${r.text}`
+          if (turn.sent.has(key)) continue
+          turn.sent.add(key)
+          deliver(o, ctx, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {})
+        }
+      }
+    }
     return undefined
   } catch (e) { log_error(ctx, "onRequest", e) }
   return undefined
@@ -272,7 +316,8 @@ export function onResponse(rawReply, ctx) {
     log(o, "hook", { hook: "onResponse", ctx: hookCtx(ctx), body: reply ?? rawReply })
     if (!usable(o)) return skip(o, "response", "not usable")
     if (!(topicOf(o, ctx) > 0)) return skip(o, "response", "no topic for this key")
-    if (ctx?.kind === "subagent") return skip(o, "response", "subagent")
+    const isSub = ctx?.kind === "subagent"
+    if (isSub && !o.details.includes("subagent")) return skip(o, "response", "subagent")
     const failed = ctx.success === false
     const end = failed ? { done: true, text: "" } : ending(reply, ctx?.protocol)
     const usage = usageOf(reply, ctx?.protocol)
@@ -284,6 +329,7 @@ export function onResponse(rawReply, ctx) {
       // body, so the reply's modelVersion is the only source there
       model: String(ctx?.model || reply?.model || reply?.modelVersion || ""),
       folder: shortFolder(ctx?.cwd ?? ""),
+      sub: isSub,
     }
     // the reply's own events, one message each; the last ⏳ send's job is
     // kept so the turn-end can wait for its message id before flipping
@@ -304,6 +350,19 @@ export function onResponse(rawReply, ctx) {
         }
       }
     }
+    // a cut-off or failed reply says why, its own small message — before the
+    // turn-end logic, because a reply cut at max_tokens doesn't count as a
+    // finished turn at all and would otherwise never be noted
+    const agent = names[ctx?.agent ?? ""] ?? (ctx?.agent ? ctx.agent[0].toUpperCase() + ctx.agent.slice(1) : "Agent")
+    const w = words(ctx?.options?.lang)
+    const why = failed ? (errorText(reply, ctx?.protocol) || w.failed) : ""
+    let errored = false
+    if (o.details.includes("error") && (failed || why)) {
+      deliver(o, ctx, target, "❌", `❌ ${agent} ${w.failed}\n\`\`\`\n${why}\n\`\`\``, usage)
+      errored = true
+    }
+    if (o.details.includes("truncated") && !failed && truncated(reply, ctx?.protocol))
+      deliver(o, ctx, target, "✂️", `✂️ ${agent} ${w.truncated}`, usage)
     if (!end.done) { turn.waiting = true; return }
     // the turn is over. A reply that streamed a text message (⏳) gets that
     // message edited in place — its emoji flips to ✅, the footer's token
@@ -312,16 +371,14 @@ export function onResponse(rawReply, ctx) {
     // The flip waits on the send's own job (both run in this tick: the id
     // doesn't exist until Telegram answered). No ⏳ went out (a failed
     // turn, text off in details): a small note, ❌/✅, when turn_done is on.
-    const agent = names[ctx?.agent ?? ""] ?? (ctx?.agent ? ctx.agent[0].toUpperCase() + ctx.agent.slice(1) : "Agent")
     const ms = now() - turn.start
-    const w = words(ctx?.options?.lang)
     const flip = (async () => {
       const sent = textJob ? await textJob : null
       if (!failed && sent) {
         const topic = topicOf(o, ctx)
         const dur = duration(ms, w)
         const footer = render_footer(
-          { ...o, emoji: "✅", device: o.device ?? ctx?.key?.name ?? "" },
+          { ...o, status: "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" },
           { ...target, folder: `${target.folder} · ${dur}` },
           usage,
         )
@@ -335,7 +392,8 @@ export function onResponse(rawReply, ctx) {
         }
         return
       }
-      if (o.details.includes("turn_done")) {
+      if (o.details.includes("turn_done") && !errored) {
+        // a failed turn already said ❌ with its reason; the note would repeat it
         const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
         await deliver(o, ctx, target, failed ? "❌" : "✅", `${note}\n${w.took} ${duration(ms, w)}`, usage)
       }
@@ -347,8 +405,8 @@ export function onResponse(rawReply, ctx) {
 }
 
 const words = (lang) => lang === "zh"
-  ? { done: "完成", failed: "失败", took: "用时", h: "小时", min: "分钟", s: "秒" }
-  : { done: "done", failed: "failed", took: "took", h: "h", min: "min", s: "s" }
+  ? { done: "完成", failed: "失败", truncated: "回答被截断", took: "用时", h: "小时", min: "分钟", s: "秒" }
+  : { done: "done", failed: "failed", truncated: "reply truncated", took: "took", h: "h", min: "min", s: "s" }
 
 function duration(ms, w) {
   const s = Math.round(ms / 1000)

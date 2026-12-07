@@ -302,3 +302,137 @@ export function subagent(body, protocol) {
   const m = codexMeta(body), kind = m["x-openai-subagent"]
   return kind ? kind !== "review" : !!(m.parent_thread_id || m["x-codex-parent-thread-id"])
 }
+
+// promptOf: the words the user typed that opened this request, in each API's
+// shape — the newest user message's own text, never a tool result, an agent
+// context block or an image. "" when the request is a tool round-trip.
+export function promptOf(body, protocol) {
+  if (!isObj(body)) return ""
+  switch (protocol) {
+    case "responses": {
+      if (typeof body.input === "string") return body.input.trim()
+      if (!Array.isArray(body.input)) return ""
+      const last = body.input.at(-1)
+      if (!isObj(last)) return ""
+      if (last.type != null && last.type !== "message") return ""
+      if (last.role !== "user" || codexContext(last.content)) return ""
+      const said = texts(last.content).find((t) => t.trim() && !t.includes(CODEX_SUMMARY))
+      return said?.trim() ?? ""
+    }
+    case "gemini": {
+      const last = Array.isArray(body.contents) ? body.contents.at(-1) : undefined
+      if (!isObj(last) || (last.role != null && last.role !== "user")) return ""
+      if (!Array.isArray(last.parts) || last.parts.some((p) => isObj(p) && p.functionResponse)) return ""
+      const said = last.parts.filter((p) => isObj(p) && typeof p.text === "string" && p.thought !== true).map((p) => p.text)
+        .find((t) => t.trim() && !t.trimStart().startsWith("<"))
+      return said?.trim() ?? ""
+    }
+    case "anthropic": {
+      const last = lastUser(body)
+      if (!isObj(last) || last.role !== "user") return ""
+      if (notificationOnly(body, protocol)) return ""
+      if (typeof last.content === "string") return last.content.trim()
+      const parts = Array.isArray(last.content) ? last.content : []
+      if (parts.some((p) => isObj(p) && p.type === "tool_result")) return ""
+      const said = texts(last.content).find((t) => t.trim() && !t.trimStart().startsWith("<"))
+      return said?.trim() ?? ""
+    }
+    default: { // chat
+      const last = lastUser(body)
+      if (!isObj(last) || last.role !== "user") return ""
+      if (typeof last.content === "string") return last.content.trim()
+      const said = texts(last.content).find((t) => t.trim() && !t.trimStart().startsWith("<"))
+      return said?.trim() ?? ""
+    }
+  }
+}
+
+// toolResults: the tool results this request carries — the answers to the
+// previous reply's tool calls — in each API's shape. {name, text} each; the
+// name comes from the matching call in the previous assistant message when
+// the shape doesn't carry it (anthropic names the call by id).
+export function toolResults(body, protocol) {
+  if (!isObj(body)) return []
+  const out = []
+  switch (protocol) {
+    case "responses": {
+      if (!Array.isArray(body.input)) return []
+      // only the trailing run of results: the history's older ones were
+      // streamed when they came, and a retried request must not repeat them
+      for (let i = body.input.length - 1; i >= 0; i--) {
+        const it = body.input[i]
+        if (!isObj(it)) break
+        if (!(typeof it.type === "string" && it.type.endsWith("_output") && it.output !== undefined)) break
+        out.push({ id: String(it.call_id ?? ""), name: String(it.name ?? callNameById(body.input, it.call_id) ?? ""), text: stringify(it.output) })
+      }
+      return out.reverse().filter((r) => r.text.trim())
+    }
+    case "gemini": {
+      const last = Array.isArray(body.contents) ? body.contents.at(-1) : undefined
+      const parts = isObj(last) && Array.isArray(last.parts) ? last.parts : []
+      for (const p of parts) if (isObj(p) && p.functionResponse)
+        out.push({ id: "", name: String(p.functionResponse.name ?? ""), text: stringify(p.functionResponse.response) })
+      return out.filter((r) => r.text.trim())
+    }
+    case "anthropic": {
+      const last = lastUser(body)
+      const parts = isObj(last) && Array.isArray(last.content) ? last.content : []
+      for (const p of parts) if (isObj(p) && p.type === "tool_result") {
+        const text = typeof p.content === "string" ? p.content : Array.isArray(p.content)
+          ? p.content.filter((c) => isObj(c) && typeof c.text === "string").map((c) => c.text).join("\n") : ""
+        out.push({ id: String(p.tool_use_id ?? ""), name: String(p.name ?? callNameById(prevAssistant(body), p.tool_use_id) ?? ""), text })
+      }
+      return out.filter((r) => r.text.trim())
+    }
+    default: { // chat
+      const msgs = Array.isArray(body.messages) ? body.messages : []
+      // only the trailing run of tool messages (see responses above)
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i]
+        if (!isObj(m) || m.role !== "tool") break
+        out.push({ id: String(m.tool_call_id ?? ""), name: String(m.name ?? m.tool_call_id ?? ""), text: typeof m.content === "string" ? m.content : stringify(m.content) })
+      }
+      return out.reverse().filter((r) => r.text.trim())
+    }
+  }
+}
+
+// truncated: the reply stopped because it ran out of room, not because it
+// finished — the client shows a cut-off answer and the stream should say so.
+export function truncated(reply, protocol) {
+  if (!isObj(reply)) return false
+  switch (protocol) {
+    case "anthropic": return reply.stop_reason === "max_tokens"
+    case "chat": {
+      const c = Array.isArray(reply.choices) ? reply.choices[0] : undefined
+      return c?.finish_reason === "length"
+    }
+    case "responses": return reply.status === "incomplete" && reply.incomplete_details?.reason === "max_output_tokens"
+    case "gemini": {
+      const c = Array.isArray(reply.candidates) ? reply.candidates[0] : undefined
+      return c?.finishReason === "MAX_TOKENS"
+    }
+    default: return false
+  }
+}
+
+// errorText: what a failed reply says went wrong, in each API's shape.
+export function errorText(reply, protocol) {
+  if (!isObj(reply)) return ""
+  const pick = (v) => typeof v === "string" ? v : isObj(v) && typeof v.message === "string" ? v.message : ""
+  if (protocol === "anthropic" || protocol === "chat") return pick(reply.error)
+  if (protocol === "responses") return pick(reply.error) || pick(reply.incomplete_details?.reason)
+  const c = Array.isArray(reply.candidates) ? reply.candidates[0] : undefined
+  return pick(c?.finishReason) || pick(reply.error)
+}
+
+const stringify = (v) => typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v)
+const prevAssistant = (body) => {
+  const msgs = Array.isArray(body?.messages) ? body.messages : []
+  return msgs.at(-2) ?? undefined
+}
+const callNameById = (msg, id) => {
+  if (!isObj(msg) || id == null) return ""
+  const parts = Array.isArray(msg.content) ? msg.content : []
+  return parts.find((p) => isObj(p) && p.id === id)?.name ?? ""
+}

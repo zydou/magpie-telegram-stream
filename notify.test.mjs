@@ -280,13 +280,13 @@ test("options merge with defaults", () => {
   if (merged.debug !== false) throw new Error("debug default wrong")
   if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
   if (merged.debugFileMax !== 10) throw new Error("debugFileMax default wrong")
-  if (merged.details.length !== 4) throw new Error("details default wrong")
+  if (merged.details.length !== 8) throw new Error("details default wrong")
 })
 
 test("footer: a zero token count drops its label; K drops its .0", async () => {
   const { render } = await import("./footer.mjs")
   const f = render(
-    { footerFormat: "⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}", emoji: "", device: "4090" },
+    { footerFormat: "⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}", status: "", key_name: "4090" },
     { session: "s", folder: "~/p", title: "t" },
     { get: (k) => ({ input_tokens: 43008, cache_read_input_tokens: 0, output_tokens: 7 })[k] },
   )
@@ -296,13 +296,13 @@ test("footer: a zero token count drops its label; K drops its .0", async () => {
 test("footer {model} renders the request's model", async () => {
   const { render } = await import("./footer.mjs")
   const f = render(
-    { footerFormat: "🖥{device} · {model}", emoji: "", device: "4090" },
+    { footerFormat: "🖥{key_name} · {model}", status: "", key_name: "4090" },
     { session: "s", folder: "p", title: "t", model: "claude-opus-5-5" },
     {},
   )
   if (f !== "🖥4090 · claude-opus-5-5") throw new Error(`model footer wrong: ${f}`)
 
-  const o2 = { ...o, footerFormat: "{emoji} {model}" }
+  const o2 = { ...o, footerFormat: "{status} {model}" }
   const c = ctx({ options: o2, model: "claude-opus-5-5" })
   onRequest(req(), c)
   onResponse(reply([{ type: "text", text: "m" }]), c)
@@ -331,20 +331,106 @@ test("a continued session still earns a title from its later prompts", async () 
   if (!bodies.some((b) => b.includes("now fix the footer"))) throw new Error("the real prompt never became the title")
 })
 
-test("a footer line left with only {emoji} vanishes", async () => {
+test("a footer line left with only {status} vanishes", async () => {
   const { render } = await import("./footer.mjs")
   const f = render(
-    { footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}", emoji: "🔧", device: "4090" },
+    { footerFormat: "{status}【{title}】\n🖥{key_name} 📁{folder}", status: "🔧", key_name: "4090" },
     { session: "s", folder: "magpie", title: "" },
     {},
   )
   if (f !== "🖥4090 📁magpie") throw new Error(`lone emoji line kept: ${JSON.stringify(f)}`)
   const g = render(
-    { footerFormat: "{emoji}【{title}】\n🖥{device}", emoji: "🔧", device: "4090" },
+    { footerFormat: "{status}【{title}】\n🖥{key_name}", status: "🔧", key_name: "4090" },
     { session: "s", folder: "p", title: "t" },
     {},
   )
   if (g !== "🔧【t】\n🖥4090") throw new Error(`titled line wrong: ${JSON.stringify(g)}`)
+})
+
+test("prompt streams the user's question once per turn, not again on retries", async () => {
+  const o2 = { ...o, details: ["prompt", "text"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onRequest(req(), c) // a retried request carries the same prompt again
+  onResponse(reply([{ type: "tool_use", id: "t", name: "Bash", input: {} }]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  const prompts = bodies.filter((b) => b.startsWith("fix the bug in the parser\n\n<footer>"))
+  if (prompts.length !== 1) throw new Error(`expected one prompt message, got ${prompts.length}`)
+  if (!prompts[0].includes("💬4090")) throw new Error("prompt footer lost its status")
+})
+
+test("tool_result streams the answer the next request carries, deduped", async () => {
+  const o2 = { ...o, details: ["tool_result"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "tool_use", id: "t9", name: "Bash", input: {} }]), c)
+  await settled()
+  posted.length = 0
+  const withResult = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "fix it" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "t9", name: "Bash", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: "the output" }] },
+    ],
+  })
+  onRequest(withResult, c)
+  onRequest(withResult, c) // retry: the same result must not stream twice
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  const results = bodies.filter((b) => b.startsWith("📤"))
+  if (results.length !== 1) throw new Error(`expected one result message, got ${results.length}`)
+  if (!results[0].includes("Bash") || !results[0].includes("the output")) throw new Error(`result body wrong: ${results[0]}`)
+})
+
+test("error streams the reply's own failure text; a failed turn does not repeat it", async () => {
+  const o2 = { ...o, details: ["error", "turn_done"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), { ...c, success: false })
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  const errs = bodies.filter((b) => b.includes("Overloaded"))
+  if (errs.length !== 1) throw new Error(`expected one error message, got ${errs.length}`)
+  if (bodies.filter((b) => b.includes("❌")).length !== 1) throw new Error("the failure was noted twice")
+})
+
+test("truncated notes a reply cut at max_tokens", async () => {
+  const o2 = { ...o, details: ["text", "truncated"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "max_tokens", content: [{ type: "text", text: "half an ans" }], usage: {} }), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.includes("✂️"))) throw new Error("no truncation note")
+})
+
+test("subagents stream with a [sub] tag when their detail is on; off, they send nothing", async () => {
+  // off: nothing
+  const off = ctx({ kind: "subagent" })
+  onRequest(req(), off)
+  onResponse(reply([{ type: "text", text: "sub" }]), off)
+  await settled()
+  if (posted.length !== 0) throw new Error("subagent streamed with its detail off")
+
+  // on: its own messages, tagged, and its end doesn't touch the parent's turn
+  const o2 = { ...o, details: ["text", "subagent"] }
+  const parent = ctx({ options: o2 })
+  onRequest(req(), parent)
+  const sub = ctx({ options: o2, kind: "subagent" })
+  onRequest(req({ role: "user", content: [{ type: "text", text: "sub task" }] }), sub)
+  onResponse(reply([{ type: "text", text: "sub answer" }]), sub)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.includes("[sub] sub answer"))) throw new Error("subagent not tagged")
+  // the parent's turn is still open: its reply now streams and flips
+  posted.length = 0
+  onResponse(reply([{ type: "text", text: "parent answer" }]), parent)
+  await settled()
+  const after = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!after.some((b) => b.includes("parent answer"))) throw new Error("parent's turn was closed by the subagent")
 })
 
 test("oversized bodies split at newlines", async () => {
