@@ -80,6 +80,17 @@ test("merging stops at the character cap", async () => {
   if (bodies.length !== 3) throw new Error(`expected 3 messages, got ${bodies.length}`)
 })
 
+test("the lane gap is read from the job about to run, so a token pool can halve it", async () => {
+  const runs = []
+  const q = makeQueue({ gap: (j) => (j.pool === 2 ? 20 : 60), globalGap: () => 0 })
+  const job = (body, pool) => makeJob({ topic: 3, body, footer: "f", emoji: "⏳", pool, run: () => { runs.push({ at: Date.now(), body }) } })
+  q.enqueue(1, job("A", 2)); q.enqueue(1, job("B", 2)); q.enqueue(1, job("C", 1)); q.enqueue(1, job("D", 1))
+  await q.settled()
+  const g = runs.slice(1).map((r, i) => r.at - runs[i].at)
+  if (g[0] > 40 || g[1] > 40) throw new Error(`a pool-2 job should pace at 20ms: ${g}`)
+  if (g[2] < 50) throw new Error(`a pool-1 job should pace at 60ms: ${g}`)
+})
+
 test("a failed job does not wedge the chat", async () => {
   const h = harness({ gap: 0 })
   const bad = makeJob({ topic: 3, body: "bad", footer: "f", emoji: "⏳", run: () => { throw new Error("boom") } })

@@ -18,7 +18,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 
 ```text
 
-- **按 chat 串行发送**：Telegram 的限流是按 **chat** 算的，不是按话题——同一超级群的所有话题共享「约 1 条/秒」的配额。因此同一 chat 的消息按产出顺序排队发出，至少相隔 `minInterval`；所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
+- **按 chat 串行发送，按 bot 分摊节奏**：Telegram 的限流是按 **bot 在每个 chat** 算的——同一超级群的所有话题共享这个 bot 在该 chat 的「约 1 条/秒」配额，但每个 token 各有独立配额。同一 chat 的消息按产出顺序排队发出，`minInterval` 是**每个 bot** 的间隔：一个 chat 用 N 个令牌时，实际每条间隔为 `minInterval / N`（默认 1000ms、2 个令牌 = 0.5s 一条）。所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
 - **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 32000 字 / 100 个代码块——rich message 的上限是 32768 字 / 500 block），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
@@ -110,7 +110,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun test
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、按令牌池摊薄节奏、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失。
 
 ## License
 

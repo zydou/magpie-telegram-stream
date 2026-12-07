@@ -59,9 +59,12 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
     try {
       while (lane.items.length) {
         // reserve the slot before awaiting: two chats draining at once must
-        // not both read a stale globalNext and fire together
+        // not both read a stale globalNext and fire together. The gap is
+        // read from the job about to run: a job carrying N bot tokens may
+        // start every gap/N, because each bot has its own per-chat budget.
+        const head = lane.items[0]
         const start = Math.max(now(), lane.next, globalNext)
-        lane.next = start + laneGap()
+        lane.next = start + laneGap(head)
         globalNext = start + globalSpacing()
         if (start > now()) await sleep(start - now())
         const job = lane.items.shift()
@@ -90,8 +93,8 @@ export function makeQueue({ pause, gap, globalGap, clock } = {}) {
 
 // job: the queue's unit, with the promise its caller may await. run(job)
 // reads job.body at run time, so a merge reaches the send.
-export function makeJob({ topic, mergeKey = null, body, footer, emoji, run }) {
+export function makeJob({ topic, mergeKey = null, body, footer, emoji, pool = 1, run }) {
   let resolve, reject
   const promise = new Promise((res, rej) => { resolve = res; reject = rej })
-  return { topic, mergeKey, body, footer, emoji, run, promise, resolve, reject, merged: 1 }
+  return { topic, mergeKey, body, footer, emoji, pool, run, promise, resolve, reject, merged: 1 }
 }

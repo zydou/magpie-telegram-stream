@@ -651,6 +651,33 @@ test("the pool rotates per send; the ✅ edit reuses the token that sent the ⏳
   if (edits[1].token !== sends[1].token) throw new Error(`edit 2 went out as ${edits[1].token}, but send 2 was ${sends[1].token}`)
 })
 
+test("two tokens let one chat send every minInterval/2, each bot at minInterval", async () => {
+  const o2 = { ...o, tokens: ["t1", "t2"], minInterval: 200, globalInterval: 0 }
+  const at = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot([^/]+)\/(\w+)$/)
+    if (m[2] === "sendRichMessage") at.push({ t: Date.now(), token: m[1] })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([
+    { type: "text", text: "one" },
+    { type: "text", text: "two" },
+    { type: "text", text: "three" },
+    { type: "text", text: "four" },
+  ]), c)
+  await settled()
+  if (at.length !== 4) throw new Error(`expected 4 sends, got ${at.length}`)
+  const lane = at.slice(1).map((x, i) => x.t - at[i].t)
+  if (Math.max(...lane) > 190) throw new Error(`the lane did not use both bots' budgets: ${lane}`)
+  for (const tok of ["t1", "t2"]) {
+    const ts = at.filter((x) => x.token === tok).map((x) => x.t)
+    const gaps = ts.slice(1).map((x, i) => x - ts[i])
+    if (gaps.some((g) => g < 170)) throw new Error(`${tok} sent faster than the per-bot gap: ${gaps}`)
+  }
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")

@@ -222,23 +222,27 @@ function sender(o) {
   const global = Number(o.globalInterval) >= 0 ? Number(o.globalInterval) : 1000 / 30
   const key = `${gap}:${global}`
   if (key !== queueKey) {
-    queue = makeQueue({ gap: () => gap, globalGap: () => global })
+    // a chat's lane gap is per bot token: each bot has its own per-chat
+    // flood budget, so a job carrying N tokens may start every gap/N
+    queue = makeQueue({ gap: (job) => gap / Math.max(1, job?.pool ?? 1), globalGap: () => global })
     queueKey = key
   }
   return queue
 }
 
-// pickFor: the token one send goes out with, rotating through the pool so
-// no single bot's per-chat budget is the only ceiling. Which bot sent a
-// message is remembered on the message's own result (post answers it), and
-// an edit reuses that token — editMessageText only edits a bot's own
-// messages, so the rotation must never decide an edit.
+// pickFor: the token one send goes out with, rotating through the key's
+// pool so no single bot's per-chat budget is the only ceiling. The rotation
+// is per key per chat, so two keys feeding one chat each spread their own
+// sends. Which bot sent a message is remembered on the message's own result
+// (post answers it), and an edit reuses that token — editMessageText only
+// edits a bot's own messages, so the rotation must never decide an edit.
 const tokenTurn = new Map()
 function pickFor(o, ctx, chat) {
   const pool = tokensOf(o, ctx)
   if (!pool.length) return ""
-  const n = tokenTurn.get(chat) ?? 0
-  tokenTurn.set(chat, n + 1)
+  const k = `${chat}\u0000${ctx?.key?.name ?? ctx?.key?.id ?? ""}`
+  const n = tokenTurn.get(k) ?? 0
+  tokenTurn.set(k, n + 1)
   return pickToken(pool, n)
 }
 
@@ -269,6 +273,7 @@ function send_message(o, ctx, to, emoji, body, mergeKey) {
   // backlog should still spread across the pool
   const job = makeJob({
     topic: to.topicId, mergeKey, body, footer, emoji,
+    pool: tokensOf(o, ctx).length, // the lane paces per bot: gap / pool
     run: (j) => {
       const cfg = { ...o, token: pickFor(o, ctx, to.chatId) }
       return post(cfg, to, split_text(j.body, RICH_CHARS), j.footer, emoji)
