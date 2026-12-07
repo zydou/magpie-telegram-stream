@@ -11,7 +11,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif); }
-main { max-width: 720px; margin: 0 auto; padding: 24px 20px 56px; }
+main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 56px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
 h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
 h2 { font-size: 13px; font-weight: 600; margin: 0; }
@@ -20,7 +20,8 @@ section { margin-bottom: 24px; }
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 12px; min-height: 40px; }
 .row + .row, .fields { border-top: 1px solid var(--line); }
-.row > label, .row > .name { flex: 1 1 auto; min-width: 0; }
+.row > label, .row > .name { flex: 0 1 auto; min-width: 0; }
+.row:not(.col) > input[type=text], .row:not(.col) > input[type=password] { width: auto; flex: 1 1 0; }
 .chan + .chan { margin-top: 8px; }
 .chan-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .chan-head .title { font-weight: 600; flex: 1; }
@@ -55,10 +56,11 @@ button.quiet { border-color: transparent; background: transparent; color: var(--
 @media (max-width: 480px) { .fields { grid-template-columns: 1fr; gap: 4px; } }
 @media (prefers-reduced-motion: reduce) { .pop { animation: none; } .switch::after { transition: none; } }
 /* the stream page's own rows */
-.trow { display: grid; grid-template-columns: 100px 1fr 90px auto; gap: 8px; align-items: center; }
+.trow { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; align-items: center; }
 .trow input[type=number] { width: 100%; text-align: left; }
 .row.col { display: block; padding: 10px 12px; }
 .row.col label { display: block; color: var(--muted); margin-bottom: 6px; }
 textarea { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: inherit; resize: vertical; }
 .hint { color: var(--muted); font-size: 12px; display: block; word-break: break-all; }
-@media (max-width: 480px) { .trow { grid-template-columns: 1fr 80px auto; } .trow label { display: none; } }
+.box > .name, .col > .name { display: block; padding: 9px 12px 0; color: var(--muted); }
+@media (max-width: 480px) { .trow { grid-template-columns: 1fr 80px; } }
