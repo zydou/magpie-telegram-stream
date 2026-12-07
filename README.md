@@ -14,13 +14,13 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
    { "cmd": "grep -n parse src/*.ts" }
    ```
 
-✅ Claude Code done took 12 min
+（轮次结束不发新消息：最后那条 ⏳ 被原地编辑成 ✅，页脚加上用时 —— 老版 htb 的「翻转」）
 
 ```text
 
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
-- **✅/❌ 完成标记**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判）；
-- **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，零值连标签一起消失，≥1000 缩写 K 去掉 .0；
+- **完成 = 原地编辑**：回复不再要工具即一轮结束（`turn.mjs` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
+- **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
 - **key → 话题绑定**：每个客户端用不同 gateway key，`topics` 表把 key 名映射到超级群的话题 id；没映射的 key 走 `defaultTopic`（0 = 直接丢弃）；
 - **子代理（`ctx.kind === "subagent"`）不进流**——它们的事件属于主对话；
 - 每条消息 rich 优先（Telegram 原生 `sendRichMessage`，markdown 渲染 + `<footer>` 块），被拒降级 plain——这是唯一安全的重试（Telegram 可能已受理 rich）。
@@ -54,7 +54,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 
 - `topics` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；
 - footer 字段：`emoji`、`title`（会话第一条用户消息的前 30 字）、`device`（key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加三个 token 占位符；整行字段全空时该行消失，`【】` 包空值时括号消失；
-- `details` 控制推什么类别，砍掉 `turn_done` 就没有 ✅/❌。
+- `details` 的 `turn_done` 只管「没有 ⏳ 可翻时的 ❌/✅ 兜底消息」；正常完成总是走原地编辑（`text` 关掉时也走兜底）。
 
 ## 与 htb 的关系
 
