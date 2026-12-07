@@ -1,4 +1,7 @@
 import { test, beforeEach, afterEach } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { onRequest, onResponse, reset, settled, options } from "./stream.hooks.mjs"
 
 const o = {
@@ -172,7 +175,8 @@ test("429 has its own budget: five waits, then a sixth 429 finally gives up", as
   if (n !== 6) throw new Error(`expected 6 calls before giving up, got ${n}`)
 })
 
-test("debug off stays quiet; debug on logs the raw input, the rendered message and each result", async () => {
+test("debug off stays quiet; debug on writes htb-style JSONL to debugFile, not stderr", async () => {
+  const file = path.join(os.tmpdir(), `stream-debug-${process.pid}-${Date.now()}.jsonl`)
   const lines = []
   const real_log = console.log
   console.log = (...xs) => { lines.push(xs.map(String).join(" ")) }
@@ -182,30 +186,62 @@ test("debug off stays quiet; debug on logs the raw input, the rendered message a
     onResponse(reply([{ type: "text", text: "quiet" }]), quiet)
     await settled()
     if (lines.length) throw new Error(`logged with debug off: ${lines[0]}`)
+    if (fs.existsSync(file)) throw new Error("file written with debug off")
 
-    const loud = ctx({ options: { ...o, debug: true } })
+    const loud = ctx({ options: { ...o, debug: true, debugFile: file } })
     onRequest(req(), loud)
     onResponse(reply([{ type: "text", text: "loud answer" }]), loud)
     await settled()
-    const all = lines.join("\n")
-    for (const want of ['"event":"request"', "fix the bug in the parser", '"event":"send"', "loud answer", '"event":"sent"', '"ok":true', '"event":"edit"']) {
-      if (!all.includes(want)) throw new Error(`debug log missing ${want}`)
+    const { flush } = await import("./debug.mjs")
+    await flush()
+    if (lines.length) throw new Error(`wrote to stderr with debug on: ${lines[0]}`)
+    const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    const msgs = logged.map((l) => l.msg)
+    for (const want of ["request", "response", "send", "sent", "edit"]) {
+      if (!msgs.includes(want)) throw new Error(`file log missing ${want}: ${msgs}`)
     }
-  } finally { console.log = real_log }
+    if (!logged.every((l) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(l.ts))) throw new Error("ts is not RFC 3339 with milliseconds")
+    const asked = logged.find((l) => l.msg === "request")
+    if (!JSON.stringify(asked.raw).includes("fix the bug in the parser")) throw new Error("raw request missing")
+    if (!asked.raw.messages) throw new Error("raw request is not the parsed body")
+    const sent = logged.find((l) => l.msg === "sent")
+    if (sent.ok !== true || sent.id == null) throw new Error("sent result wrong")
+  } finally {
+    console.log = real_log
+    try { fs.unlinkSync(file) } catch {}
+  }
 })
 
-test("a send that outlives its retries says so even without debug", async () => {
-  const warns = []
-  const real_warn = console.warn
-  console.warn = (...xs) => { warns.push(xs.map(String).join(" ")) }
+test("a failed send lands in the file as a sent event with ok:false", async () => {
+  const file = path.join(os.tmpdir(), `stream-fail-${process.pid}-${Date.now()}.jsonl`)
   try {
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, description: "chat not found" }), { status: 400, headers: { "content-type": "application/json" } })
-    const c = ctx()
+    const c = ctx({ options: { ...o, debug: true, debugFile: file } })
     onRequest(req(), c)
     onResponse(reply([{ type: "text", text: "x" }]), c)
     await settled()
-    if (!warns.some((w) => w.includes("send failed"))) throw new Error("a failed send went silent")
-  } finally { console.warn = real_warn }
+    const { flush } = await import("./debug.mjs")
+    await flush()
+    const logged = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    const sent = logged.filter((l) => l.msg === "sent")
+    if (!sent.length || sent.every((l) => l.ok !== false)) throw new Error("no failed sent event")
+    if (!sent.some((l) => String(l.error).includes("chat not found"))) throw new Error("error text missing")
+  } finally { try { fs.unlinkSync(file) } catch {} }
+})
+
+test("the debug file restarts, htb-style, once it passes 10 MiB", async () => {
+  const file = path.join(os.tmpdir(), `stream-cap-${process.pid}-${Date.now()}.jsonl`)
+  try {
+    fs.writeFileSync(file, "x".repeat(10 * 1024 * 1024 + 1))
+    const c = ctx({ options: { ...o, debug: true, debugFile: file } })
+    onRequest(req(), c)
+    await settled()
+    const { flush } = await import("./debug.mjs")
+    await flush()
+    const logged = fs.readFileSync(file, "utf8").trim().split("\n")
+    if (logged.length !== 1) throw new Error(`expected the file restarted, got ${logged.length} lines`)
+    if (JSON.parse(logged[0]).msg !== "request") throw new Error("the new line is missing")
+  } finally { try { fs.unlinkSync(file) } catch {} }
 })
 
 test("options merge with defaults", () => {
@@ -213,6 +249,7 @@ test("options merge with defaults", () => {
   if (merged.server !== "https://api.telegram.org") throw new Error("server default wrong")
   if (merged.enabled !== true) throw new Error("enabled default wrong")
   if (merged.debug !== false) throw new Error("debug default wrong")
+  if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
   if (merged.details.length !== 4) throw new Error("details default wrong")
 })
 
@@ -224,6 +261,24 @@ test("footer: a zero token count drops its label; K drops its .0", async () => {
     { get: (k) => ({ input_tokens: 43008, cache_read_input_tokens: 0, output_tokens: 7 })[k] },
   )
   if (f !== "⬆️43K ⬇️7") throw new Error(`footer wrong: ${f}`)
+})
+
+test("footer {model} renders the request's model", async () => {
+  const { render } = await import("./footer.mjs")
+  const f = render(
+    { footerFormat: "🖥{device} · {model}", emoji: "", device: "4090" },
+    { session: "s", folder: "p", title: "t", model: "claude-opus-5-5" },
+    {},
+  )
+  if (f !== "🖥4090 · claude-opus-5-5") throw new Error(`model footer wrong: ${f}`)
+
+  const o2 = { ...o, footerFormat: "{emoji} {model}" }
+  const c = ctx({ options: o2, model: "claude-opus-5-5" })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "m" }]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.includes("⏳ claude-opus-5-5"))) throw new Error("model missing from the hook's footer")
 })
 
 test("oversized bodies split at newlines", async () => {

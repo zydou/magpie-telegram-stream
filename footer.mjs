@@ -6,7 +6,7 @@
 // separator glued to it); counts >= 1000 render as K with the .0 dropped.
 // Unknown fields render empty; dangling separators are trimmed.
 
-const TOKEN_FIELDS = ["input_tokens", "cache_read_input_tokens", "output_tokens"]
+const TOKEN_FIELDS = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "thoughts_tokens"]
 const SEP_CHARS = [",", "，", "/", "·", "•"]
 
 function fmt_token(v) {
@@ -24,6 +24,7 @@ export function fields(o, target, usage) {
     session: target.session ?? "",
     cwd: target.cwd ?? "",
     title: target.title ?? "",
+    model: target.model ?? "",
   }
   const get = (k) => typeof usage?.get === "function" ? usage.get(k) : usage?.[k]
   for (const k of TOKEN_FIELDS) f[k] = fmt_token(get(k) ?? 0)

@@ -42,7 +42,8 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```jsonc
 {
   "enabled": true,
-  "debug": false,                          // true = 详细日志写进 magpie 日志（见下）
+  "debug": false,                          // true = 详细日志写进 debugFile（见下）
+  "debugFile": "magpie-telegram-stream.jsonl", // JSONL；相对 magpie 配置目录；留空 = 不记
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "token": "123456:ABC…",                  // bot token（@BotFather）
   "chatId": -1001234567890,                // 超级群 id（-100 开头，Topics 已开启）
@@ -54,19 +55,20 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```
 
 - `topics` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；
-- footer 字段：`emoji`、`title`（会话第一条用户消息的前 30 字）、`device`（key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加三个 token 占位符；整行字段全空时该行消失，`【】` 包空值时括号消失；
+- footer 字段：`emoji`、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`device`（key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加三个 token 占位符；整行字段全空时该行消失，`【】` 包空值时括号消失；
 - `details` 的 `turn_done` 只管「没有 ⏳ 可翻时的 ❌/✅ 兜底消息」；正常完成总是走原地编辑（`text` 关掉时也走兜底）。
 
 ## 调试
 
-打开设置页的「调试日志」（或 `"debug": true`），每条记录以 `[stream] {json}` 的格式写进 magpie 自己的日志（`docker logs` / journalctl 里的 `plugin: …` 行）：
+打开设置页的「调试日志」（或 `"debug": true`），事件写进 `debugFile`（默认 `magpie-telegram-stream.jsonl`）——htb 的格式，JSONL，每行一个对象：
 
-- `request` / `response`：钩子收到的原始请求与完整回复（**原文**；仅单行超过 3.5 MiB 时截断——magpie 的 stderr 读取器以 4 MiB 为单行上限，超了会把这个插件之后的 stderr 整体丢弃）；
-- `skip`：为什么没发（`disabled`、`subagent`、`compacting`、`no topic for this key`……）；
-- `send` / `sent`：渲染出的正文与 footer、每条消息的发送结果（`ok`/`id`/`status`/`error`）；
-- `retry`：每次重试的原因与等待秒数（429 带 `retry_after`）；`edit`：✅ 原地翻转的结果；`error`：钩子捕获的异常堆栈。
+```json
+{"ts":"2026-12-07T08:15:03.421Z","msg":"send","topic":3,"emoji":"⏳","body":"…","footer":"…"}
+```
 
-发送重试耗尽仍失败时，无论开关是否打开都会留一行 `[stream] send failed (topic N): …` 的 warn。注意容器日志轮转（compose 里的 `max-size`/`max-file`）：debug 全量记录量大，轮转会很快，尽早看日志。
+- 路径：相对路径落在 magpie 的配置目录（`XDG_CONFIG_HOME/magpie`，host 进程的工作目录，`settings.json` 旁边）。官方 Docker 镜像里 `XDG_CONFIG_HOME=/config`，即容器内 `/config/magpie/`——挂载了 `~/Docker/magpie:/config` 的话，宿主机上就是 `~/Docker/magpie/magpie-telegram-stream.jsonl`，不用额外挂卷；留空 = 不记。**不写 `docker logs`**（唯一的 stderr 输出是文件写不进去时的一行 warn）；
+- 上限：文件超过 10 MiB 时清空重写（htb 同款，只留最新一段，防止占满 VPS 磁盘）；
+- 事件：`request` / `response`（原始请求与完整回复，JSON 原样嵌入）、`skip`（为什么没发：`disabled`、`subagent`、`compacting`、`no topic for this key`……）、`send` / `sent`（渲染出的正文与 footer、每条消息的结果 `ok`/`id`/`status`/`error`）、`retry`（每次重试与等待秒数，429 带 `retry_after`）、`edit`（✅ 原地翻转的结果）、`error`（钩子捕获的异常堆栈）。
 
 ## 与 htb 的关系
 

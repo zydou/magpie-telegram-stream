@@ -9,7 +9,7 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, debug: false, server: "https://api.telegram.org", token: "", chatId: 0,
+    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", server: "https://api.telegram.org", token: "", chatId: 0,
     topics: {}, defaultTopic: 0, details: ["thinking", "text", "tool_use", "turn_done"],
     footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
@@ -213,7 +213,7 @@
     ft.appendChild(fh)
     var fbox = el("div", "box")
     fbox.appendChild(areaRow("Footer format", "footerFormat", DEFAULTS.footerFormat))
-    fbox.appendChild(el("div", "row hint", t("Fields: {emoji} {title} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
+    fbox.appendChild(el("div", "row hint", t("Fields: {emoji} {title} {model} {device} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
     ft.appendChild(fbox)
     root.appendChild(ft)
 
@@ -223,7 +223,8 @@
     dg.appendChild(dh)
     var dbox = el("div", "box")
     dbox.appendChild(checkRow("Debug log", draft.debug === true, function (v) { draft.debug = v; change() }))
-    dbox.appendChild(el("div", "row hint", t("Logs the raw hook input, every rendered message and each send/edit result into magpie's log.")))
+    dbox.appendChild(textRow("Debug log file", "debugFile", "text", "magpie-telegram-stream.jsonl"))
+    dbox.appendChild(el("div", "row hint", t("JSONL, one {ts, msg, …} object a line; the file restarts past 10 MiB. Relative paths land in magpie's config folder.")))
     dg.appendChild(dbox)
     root.appendChild(dg)
 

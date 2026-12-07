@@ -18,6 +18,8 @@
 // caller's own fallback is separate. Nothing here throws: send() answers
 // { ok, status?, error? }.
 
+import { trace } from "./debug.mjs"
+
 const RETRIES = 3        // transport trouble, 5xx, an unreadable reply
 const FLOOD_RETRIES = 5  // 429: its own budget — flood control only needs time
 const TIMEOUT_MS = 40_000
@@ -48,7 +50,7 @@ export async function classify(method, token, server, params, post = post_once, 
     } catch (e) {
       tries++
       err = String(e?.message ?? e).slice(0, 200)
-      trace?.({ event: "retry", method, reason: "transport", tries, error: err })
+      trace?.("retry", { method, reason: "transport", tries, error: err })
       if (tries >= RETRIES) break
       sleep(1 + tries - 1)
       continue
@@ -61,7 +63,7 @@ export async function classify(method, token, server, params, post = post_once, 
       err = String(parsed?.description ?? "flood control").slice(0, 200)
       const p = parsed?.parameters?.retry_after
       const wait = typeof p === "number" && p >= 0 ? p + 1 : 1 + tries + floods
-      trace?.({ event: "retry", method, reason: "429", floods, wait, error: err })
+      trace?.("retry", { method, reason: "429", floods, wait, error: err })
       if (floods >= FLOOD_RETRIES) break
       floods++
       sleep(wait)
@@ -70,7 +72,7 @@ export async function classify(method, token, server, params, post = post_once, 
     if (status >= 500) {
       tries++
       err = `telegram answered HTTP ${status}`
-      trace?.({ event: "retry", method, reason: "5xx", tries, error: err })
+      trace?.("retry", { method, reason: "5xx", tries, error: err })
       if (tries >= RETRIES) break
       sleep(1 + tries - 1)
       continue
@@ -78,7 +80,7 @@ export async function classify(method, token, server, params, post = post_once, 
     if (!parsed || typeof parsed !== "object") {
       tries++
       err = `unparseable reply (HTTP ${status})`
-      trace?.({ event: "retry", method, reason: "unparseable", tries, error: err })
+      trace?.("retry", { method, reason: "unparseable", tries, error: err })
       if (tries >= RETRIES) break
       sleep(1 + tries - 1)
       continue
@@ -96,13 +98,6 @@ export async function classify(method, token, server, params, post = post_once, 
 }
 const post_once = post
 const real_sleep = (s) => new Promise((r) => setTimeout(r, s * 1000))
-
-// trace: the plugin's debug channel (options.debug) — one `[stream]` line
-// per event on the host's stderr, which magpie logs as `plugin: …`.
-function trace(cfg) {
-  if (cfg?.debug !== true) return null
-  return (e) => { try { console.log(`[stream] ${JSON.stringify(e)}`) } catch {} }
-}
 
 // split_text: the longest prefix of text that fits limit chars, cut at a
 // newline when one sits nearby, everything oversized delivered as pieces.
@@ -144,7 +139,7 @@ export async function send(cfg, topicId, body, footer) {
   if (topicId > 0) params.message_thread_id = topicId
   const r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   if (r.ok) return r
-  log?.({ event: "fallback", from: "sendRichMessage", to: "sendMessage", error: r.error })
+  log?.("fallback", { from: "sendRichMessage", to: "sendMessage", error: r.error })
   const plain = [...[...body].slice(0, 3500)].join("") + "\n\n" + footer
   const p2 = { chat_id: cfg.chatId, text: plain, link_preview_options: { is_disabled: true } }
   if (topicId > 0) p2.message_thread_id = topicId
