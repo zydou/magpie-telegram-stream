@@ -214,6 +214,39 @@ function dispatch(job) {
   pending.add(job)
 }
 
+// lanes: one send queue per chat+topic, so a topic's messages reach Telegram
+// in the order they were produced. Without it a message held by a 429 lets
+// the ones behind it overtake it (A ok, B rate-limited, C posts, then B) —
+// Telegram orders a chat's messages by arrival, so the reader would see
+// them out of order. Different topics still send in parallel.
+const lanes = new Map()
+function enqueue(o, topic, work) {
+  const key = `${o.chatId}:${topic}`
+  const prev = lanes.get(key) ?? Promise.resolve()
+  // run whether or not the previous job failed: one lost message must not
+  // wedge the topic's lane
+  const job = prev.then(work, work)
+  const tail = job.catch(() => {})
+  lanes.set(key, tail)
+  // forget the lane once it is empty, so the map doesn't grow per topic
+  tail.finally(() => { if (lanes.get(key) === tail) lanes.delete(key) })
+  dispatch(job)
+  return job
+}
+
+// post: the pieces of one message, sent in order, answering the last id —
+// the raw work a lane runs. Callers inside a lane use it directly; enqueuing
+// from inside a lane would wait on itself.
+async function post(o, topic, pieces, footer, emoji) {
+  let id = null
+  for (const piece of pieces) {
+    const r = await send(o, topic, piece, footer)
+    if (r.ok && r.id) id = r.id
+  }
+  // the sent message's id: the turn-end flips the ⏳ one in place
+  return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
+}
+
 function deliver(o, ctx, target, emoji, body, usage) {
   const topic = topicOf(o, ctx)
   if (!(topic > 0)) return null // a key with no topic: silently nothing
@@ -222,17 +255,7 @@ function deliver(o, ctx, target, emoji, body, usage) {
   // conversation's topic, and a reader must be able to tell them apart
   const said = target.sub ? `[sub] ${body}` : body
   const pieces = split_text(said, RICH_CHARS)
-  const job = (async () => {
-    let id = null
-    for (const piece of pieces) {
-      const r = await send(o, topic, piece, footer)
-      if (r.ok && r.id) id = r.id
-    }
-    // the sent message's id: the turn-end flips the ⏳ one in place
-    return emoji === "⏳" && id ? { id, body: pieces.at(-1) } : null
-  })()
-  dispatch(job)
-  return job
+  return enqueue(o, topic, () => post(o, topic, pieces, footer, emoji))
 }
 
 export function onRequest(rawBody, ctx) {
@@ -384,8 +407,10 @@ export function onResponse(rawReply, ctx) {
     // The flip waits on the send's own job (both run in this tick: the id
     // doesn't exist until Telegram answered). No ⏳ went out (a failed
     // turn, text off in details): a small note, ❌/✅, when turn_done is on.
+    // The edit rides the topic's lane too, after every send queued before
+    // it, so it can never overtake a message still waiting out a 429.
     const ms = now() - turn.start
-    const flip = (async () => {
+    const flip = async () => {
       const sent = textJob ? await textJob : null
       if (!failed && sent) {
         const topic = topicOf(o, ctx)
@@ -408,10 +433,12 @@ export function onResponse(rawReply, ctx) {
       if (want.includes("turn_done") && !errored) {
         // a failed turn already said ❌ with its reason; the note would repeat it
         const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
-        await deliver(o, ctx, target, failed ? "❌" : "✅", `${note}\n${w.took} ${duration(ms, w)}`, usage)
+        const topic = topicOf(o, ctx)
+        const footer = render_footer({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
+        await post(o, topic, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
       }
-    })()
-    dispatch(flip)
+    }
+    enqueue(o, topicOf(o, ctx), flip)
     turns.delete(turn.base)
   } catch (e) { log_error(ctx, "onResponse", e) }
   return
@@ -437,9 +464,15 @@ function shortFolder(cwd) {
 
 // for tests: forget everything, pin the clock and the timers, wait for sends
 export function reset(clock, timers) {
-  turns.clear(); titles.clear(); pending = new Set()
+  turns.clear(); titles.clear(); pending = new Set(); lanes.clear()
   now = clock ?? (() => Date.now())
   later = timers?.later ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t })
   cancel = timers?.cancel ?? ((t) => clearTimeout(t))
 }
-export const settled = () => Promise.all([...pending])
+// settled waits for every queued send and flip. A flip is queued behind its
+// topic's lane, so the loop re-checks after each batch until nothing is
+// pending: a flip enqueued while a send was still running is not in the
+// first snapshot.
+export async function settled() {
+  while (pending.size) await Promise.all([...pending].map((j) => j.catch(() => {})))
+}

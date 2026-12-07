@@ -523,6 +523,81 @@ test("lazy open does not fire on a notification or with no query", async () => {
   if (posted.length !== 0) throw new Error("a notification opened a turn")
 })
 
+test("a rate-limited message holds its place: later ones do not overtake it", async () => {
+  const order = []
+  let n = 0
+  globalThis.fetch = async (url, init) => {
+    const md = JSON.parse(init.body).rich_message?.markdown ?? ""
+    const tag = md.trimStart()[0] // A, B or C
+    if (tag === "B" && !order.includes("B-retry")) {
+      order.push("B-retry")
+      return new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 0 } }), { status: 429, headers: { "content-type": "application/json" } })
+    }
+    order.push(tag)
+    return new Response(JSON.stringify({ ok: true, result: { message_id: ++n } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const o2 = { ...o, details: ["text"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  // stop_reason tool_use: the turn stays open, so no ✅ edit muddies the order
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "A" }, { type: "text", text: "B" }, { type: "text", text: "C" }], usage: {} }), c)
+  await settled()
+  if (order.join("") !== "AB-retryBC") throw new Error(`out of order: ${order.join(" ")}`)
+})
+
+test("different topics send in parallel, not behind one another's lane", async () => {
+  const o2 = { ...o, details: ["text"], topics: { "4090": 3, mac: 5 } }
+  const c1 = ctx({ options: o2 })
+  const c2 = ctx({ options: o2, session: "s2", key: { id: "k2", name: "mac" } })
+  let release = null
+  const gate = new Promise((r) => { release = r })
+  const reached = []
+  globalThis.fetch = async (url, init) => {
+    const topic = JSON.parse(init.body).message_thread_id
+    reached.push(topic)
+    if (topic === 3) await gate // topic 3's send blocks until released
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  onRequest(req(), c1)
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "one" }], usage: {} }), c1)
+  onRequest(req(), c2)
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "two" }], usage: {} }), c2)
+  // topic 5's fetch must be reached while topic 3's is still held
+  for (let i = 0; i < 50 && !reached.includes(5); i++) await new Promise((r) => setTimeout(r, 5))
+  const ok = reached.includes(5)
+  release()
+  await settled()
+  if (!ok) throw new Error(`topic 5 waited on topic 3's lane (reached: ${reached})`)
+})
+
+test("the ✅ flip rides the lane too, never overtaking a held message", async () => {
+  const log = []
+  let n = 0
+  globalThis.fetch = async (url, init) => {
+    const md = JSON.parse(init.body).rich_message?.markdown ?? ""
+    const method = String(url).split("/").pop()
+    if (md.includes("HELD") && !log.includes("HELD-429")) {
+      log.push("HELD-429")
+      return new Response(JSON.stringify({ ok: false, description: "Too Many Requests", parameters: { retry_after: 0 } }), { status: 429, headers: { "content-type": "application/json" } })
+    }
+    log.push(method)
+    return new Response(JSON.stringify({ ok: true, result: { message_id: ++n } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const o2 = { ...o, details: ["thinking", "text"] }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(JSON.stringify({ type: "message", role: "assistant", stop_reason: "end_turn", content: [
+    { type: "thinking", thinking: "HELD" },
+    { type: "text", text: "final answer" },
+  ], usage: {} }), c)
+  await settled()
+  const seq = log.filter((x) => x !== "HELD-429")
+  const flipAt = seq.indexOf("editMessageText")
+  const answerAt = seq.findIndex((x) => x === "sendRichMessage")
+  if (flipAt < 0) throw new Error("no flip")
+  if (seq.length !== 3 || flipAt !== 2) throw new Error(`the flip came before a held send: ${seq.join(" → ")}`)
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")
