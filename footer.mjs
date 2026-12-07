@@ -72,11 +72,21 @@ export function render(o, target, usage) {
   const f = fields(o, target, usage)
   const lines = []
   for (const raw of String(o.footerFormat ?? "").split("\n")) {
-    const line = has_token_field(raw) ? render_token_line(raw, f) : fill(raw, f)
-    const clean = line.replaceAll("【】", "")
-    const collapsed = clean.split(/\s+/).filter(Boolean).join(" ")
-    const trimmed = collapsed.replace(/^[\s·•,，/]+|[\s·•,，/]+$/g, "")
-    if (trimmed) lines.push(trimmed)
+    const line = clean(raw, f)
+    if (!line) continue
+    // a line holding nothing but {emoji} (its 【】 title went empty) would
+    // just repeat the body's own icon: it vanishes with the title
+    if (raw.includes("{emoji}") && !clean(raw.replaceAll("{emoji}", ""), f)) continue
+    lines.push(line)
   }
   return lines.join("\n")
+}
+
+// one line: fill, drop empty 【】 pairs, collapse runs of whitespace, trim
+// dangling separators — "" when nothing is left
+function clean(raw, f) {
+  const line = has_token_field(raw) ? render_token_line(raw, f) : fill(raw, f)
+  const clean = line.replaceAll("【】", "")
+  const collapsed = clean.split(/\s+/).filter(Boolean).join(" ")
+  return collapsed.replace(/^[\s·•,，/]+|[\s·•,，/]+$/g, "")
 }

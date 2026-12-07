@@ -17,7 +17,7 @@
 // Which topic a message lands in is the gateway key's: options.topics maps a
 // key's name to a forum topic id, one per client; a key with no mapping goes
 // to defaultTopic, and 0 (the default) drops it.
-import { hasTools, opensTurn, ending, compacting, continued, subagent, progressSummary, notificationOnly, background } from "./turn.mjs"
+import { hasTools, opensTurn, ending, compacting, continuedText, subagent, progressSummary, notificationOnly, background } from "./turn.mjs"
 import { send, edit, split_text } from "./telegram.mjs"
 import { render as render_footer } from "./footer.mjs"
 import { emit as log } from "./debug.mjs"
@@ -234,9 +234,13 @@ export function onRequest(rawBody, ctx) {
     let turn = turns.get(base)
     if (turn?.failed) { cancel(turn.failed.timer); turn.failed = null }
     if (hasTools(body, ctx?.protocol) && opensTurn(body, ctx?.protocol)) {
-      // the user's own words: the title candidate, and a turn opens anew
-      const q = ctx?.query ?? newestUserText(body)
-      if (q && !continued(body, ctx?.protocol)) titles.set(base, { text: firstWords(q), seen: t })
+      // the user's own words: the title candidate, and a turn opens anew.
+      // A compaction summary is not those words — but it stays in the
+      // history of every later request, so only the candidate itself is
+      // judged, never the whole session (a continued session used to get
+      // no title at all).
+      const q = ctx?.query || newestUserText(body)
+      if (q && !continuedText(q)) titles.set(base, { text: firstWords(q), seen: t })
       if (turn) turn.start = t
       else turn = { base, start: t, busy: 0, waiting: false, failed: null }
       turns.set(base, turn)

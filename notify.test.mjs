@@ -281,6 +281,42 @@ test("footer {model} renders the request's model", async () => {
   if (!bodies.some((b) => b.includes("⏳ claude-opus-5-5"))) throw new Error("model missing from the hook's footer")
 })
 
+test("a continued session still earns a title from its later prompts", async () => {
+  const summary = "This session is being continued from a previous conversation that ran out of context. The summary below covers…"
+  const c = ctx()
+  const cont = JSON.stringify({
+    model: "m",
+    tools: [{ name: "Bash" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: summary }] },
+      { role: "assistant", content: [{ type: "text", text: "ok" }] },
+      { role: "user", content: [{ type: "text", text: "now fix the footer" }] },
+    ],
+  })
+  onRequest(cont, c)
+  onResponse(reply([{ type: "tool_use", id: "t", name: "Bash", input: {} }]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (bodies.some((b) => b.includes("This session is being continued"))) throw new Error("summary became the title")
+  if (!bodies.some((b) => b.includes("now fix the footer"))) throw new Error("the real prompt never became the title")
+})
+
+test("a footer line left with only {emoji} vanishes", async () => {
+  const { render } = await import("./footer.mjs")
+  const f = render(
+    { footerFormat: "{emoji}【{title}】\n🖥{device} 📁{folder}", emoji: "🔧", device: "4090" },
+    { session: "s", folder: "magpie", title: "" },
+    {},
+  )
+  if (f !== "🖥4090 📁magpie") throw new Error(`lone emoji line kept: ${JSON.stringify(f)}`)
+  const g = render(
+    { footerFormat: "{emoji}【{title}】\n🖥{device}", emoji: "🔧", device: "4090" },
+    { session: "s", folder: "p", title: "t" },
+    {},
+  )
+  if (g !== "🔧【t】\n🖥4090") throw new Error(`titled line wrong: ${JSON.stringify(g)}`)
+})
+
 test("oversized bodies split at newlines", async () => {
   const { split_text } = await import("./telegram.mjs")
   const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")

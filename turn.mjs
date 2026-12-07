@@ -175,17 +175,11 @@ export function compacting(body, protocol) {
   return !!user && holds(user.content, CLAUDE_COMPACT)
 }
 
-// continued: the conversation starts from a compaction summary
-export function continued(body, protocol) {
-  if (!isObj(body)) return false
-  if (protocol === "responses") {
-    if (!Array.isArray(body.input)) return false
-    return body.input.some((i) => isObj(i) && (i.type === "compaction" || i.type === "compaction_summary"
-      || ((i.type == null || i.type === "message") && i.role === "user" && holds(i.content, [CODEX_SUMMARY]))))
-  }
-  if (protocol === "gemini") return false
-  const first = Array.isArray(body.messages) ? body.messages.find((m) => isObj(m) && m.role === "user") : undefined
-  return !!first && holds(first.content, [CLAUDE_CONTINUED])
+// continuedText: this text is a compaction summary, not the user's own
+// words — a continued session's first message holds one, and it must not
+// become the session's title.
+export function continuedText(s) {
+  return typeof s === "string" && (s.includes(CLAUDE_CONTINUED) || s.includes(CODEX_SUMMARY))
 }
 
 // Claude Code 2.1.318+ keeps a one-line progress label for each running
