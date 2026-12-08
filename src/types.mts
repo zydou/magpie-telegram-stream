@@ -43,6 +43,9 @@ export interface Options {
   tokens: string[]
   keys: Record<string, KeyOverride>
   details: string[]
+  // which kinds of tool results are streamed while "tool_result" is on:
+  // read, bash, image, mcp, others (an image result also matches image)
+  toolResultDetails: string[]
   subagentDetails: string[]
   minInterval: number
   globalInterval: number

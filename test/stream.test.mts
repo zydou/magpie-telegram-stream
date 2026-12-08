@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { onRequest, onResponse, reset, settled } from "../src/hooks.mts"
 import { normalize } from "../src/options.mts"
+import { toolKind } from "../src/request.mts"
 
 const o = {
   enabled: true,
@@ -1108,4 +1109,75 @@ test("a ToolSearch result's tool_reference names the tool it loaded", async () =
   const said = posted.map((p) => p.params.rich_message?.markdown ?? "").find((b) => b.startsWith("📤"))
   if (!said || !said.includes("**ToolSearch**")) throw new Error(`the call's name is missing: ${said}`)
   if (!said.includes("mcp__foo__bar")) throw new Error(`the loaded tool is missing: ${said}`)
+})
+
+test("tool result sub-options default to all and keep only known kinds", () => {
+  const all = ["read", "bash", "image", "mcp", "others"]
+  const got = (o) => JSON.stringify(normalize(o).toolResultDetails)
+  if (got({}) !== JSON.stringify(all)) throw new Error(`missing field: ${got({})}`)
+  if (got({ toolResultDetails: ["image", "nope", "image"] }) !== JSON.stringify(["image"])) throw new Error(`unknown kinds kept: ${got({ toolResultDetails: ["image", "nope", "image"] })}`)
+  if (got({ toolResultDetails: [] }) !== "[]") throw new Error("an empty list must stay empty")
+})
+
+test("tool result kinds follow each agent's tool names", () => {
+  const cases = [
+    ["Read", "read"], ["read_file", "read"], ["read_many_files", "read"], ["view_image", "read"],
+    ["Bash", "bash"], ["BashOutput", "bash"], ["run_shell_command", "bash"], ["local_shell", "bash"],
+    ["mcp__filesystem__read_file", "mcp"], ["developer__shell", "mcp"],
+    ["Glob", "others"], ["Grep", "others"], ["WebFetch", "others"],
+  ]
+  for (const [name, kind] of cases) {
+    const got = toolKind(name)
+    if (got !== kind) throw new Error(`${name} → ${got}, expected ${kind}`)
+  }
+})
+
+test("tool result sub-options choose the kinds streamed", async () => {
+  const img = Buffer.from("tiny-png").toString("base64")
+  const body = JSON.stringify({
+    model: "m",
+    tools: [{ name: "x" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [
+        { type: "tool_use", id: "r1", name: "Read", input: {} },
+        { type: "tool_use", id: "r2", name: "Read", input: {} },
+        { type: "tool_use", id: "b1", name: "Bash", input: {} },
+        { type: "tool_use", id: "m1", name: "mcp__fs__read", input: {} },
+        { type: "tool_use", id: "g1", name: "Glob", input: {} },
+      ] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "r1", content: "file words" },
+        { type: "tool_result", tool_use_id: "r2", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: img } }] },
+        { type: "tool_result", tool_use_id: "b1", content: "ls out" },
+        { type: "tool_result", tool_use_id: "m1", content: "mcp out" },
+        { type: "tool_result", tool_use_id: "g1", content: "glob out" },
+      ] },
+    ],
+  })
+  const sent = async (kinds) => {
+    reset()
+    const calls = capture_calls() // multipart bodies are FormData: read them, don't JSON.parse them
+    const c = ctx({ protocol: "anthropic", options: { ...o, details: ["tool_result"], toolResultDetails: kinds } })
+    onRequest(body, c)
+    await settled()
+    return calls.map((x) => {
+      if (x.body instanceof FormData) return JSON.parse(String(x.body.get("rich_message"))).markdown ?? ""
+      const p = JSON.parse(String(x.body))
+      return p.rich_message?.markdown ?? p.text ?? ""
+    }).filter((x) => x.startsWith("📤")).join("\n")
+  }
+  const has = (s, t) => s.includes(t)
+  let s = await sent(["image"])
+  if (!has(s, "tg://photo") || has(s, "file words") || has(s, "ls out")) throw new Error(`image: ${s}`)
+  s = await sent(["read"])
+  if (!has(s, "file words") || !has(s, "tg://photo") || has(s, "ls out")) throw new Error(`read: ${s}`)
+  s = await sent(["bash"])
+  if (!has(s, "ls out") || has(s, "file words")) throw new Error(`bash: ${s}`)
+  s = await sent(["mcp"])
+  if (!has(s, "mcp out") || has(s, "ls out")) throw new Error(`mcp: ${s}`)
+  s = await sent(["others"])
+  if (!has(s, "glob out") || has(s, "mcp out")) throw new Error(`others: ${s}`)
+  s = await sent([])
+  if (s !== "") throw new Error(`empty kinds sent something: ${s}`)
 })

@@ -20,7 +20,7 @@ import { render as renderFooter } from "./footer.mts"
 import { normalize, usable } from "./options.mts"
 import { makeJob } from "./queue.mts"
 import { blocks, ending, errorText, truncated, usageOf } from "./reply.mts"
-import { background, compacting, continuedText, hasTools, newestUserText, notificationOnly, opensTurn, progressSummary, toolResults } from "./request.mts"
+import { background, compacting, continuedText, hasTools, newestUserText, notificationOnly, opensTurn, progressSummary, toolKind, toolResults } from "./request.mts"
 import { createSender } from "./sender.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
@@ -214,6 +214,9 @@ export function createStream({ bot }: { bot: Bot }): Stream {
         }
         if (want.includes("tool_result")) {
           for (const r of toolResults(body, ctx?.protocol)) {
+            // the sub-options choose the kinds streamed: the tool's name
+            // names one, and a result carrying pictures also matches "image"
+            if (!o.toolResultDetails.includes(toolKind(r.name)) && !(r.images.length > 0 && o.toolResultDetails.includes("image"))) continue
             // the call's id names one run; the same call repeated in a retried
             // request is the same result, while two calls with equal output
             // (two `ls`) are two results

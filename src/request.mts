@@ -271,6 +271,23 @@ export function newestUserText(body: unknown): string {
 // Images are anthropic-shaped content blocks (a Read of a file), base64.
 export interface ToolResult { id: string; name: string; text: string; images: ImagePart[] }
 
+export type ToolResultKind = "read" | "bash" | "image" | "mcp" | "others"
+
+// toolKind: the sub-option a tool result belongs to, by its tool's name. MCP
+// tools are named mcp__server__tool (Claude Code) or extension__tool (Goose's
+// extensions are MCP servers); Read and the shell tools each agent has its
+// own name for. Anything else is "others"; "image" is not a name — stream.mts
+// matches it on the result's pictures instead.
+export function toolKind(name: unknown): ToolResultKind {
+  const n = String(name ?? "").trim().toLowerCase()
+  if (n.startsWith("mcp") || n.includes("__")) return "mcp"
+  if (n === "read" || n.startsWith("read") || n === "view_file" || n === "view_image") return "read"
+  if (n === "bash" || n.startsWith("bash") || n === "shell" || n.startsWith("shell") ||
+      n === "run_shell_command" || n === "execute_command" || n === "exec_command" ||
+      n === "local_shell" || n === "terminal") return "bash"
+  return "others"
+}
+
 export function toolResults(body: unknown, protocol?: string): ToolResult[] {
   if (!isObj(body)) return []
   const out: ToolResult[] = []

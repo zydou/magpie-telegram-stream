@@ -63,6 +63,10 @@ button.quiet { border-color: transparent; background: transparent; color: var(--
 textarea { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: inherit; resize: vertical; }
 .hint { color: var(--muted); font-size: 12px; display: block; word-break: break-all; }
 .box > .name, .col > .name { display: block; padding: 9px 12px 0; color: var(--muted); }
+/* a group of sub-options under its master switch */
+.subgroup.off { opacity: .55; }
+.row.sub { min-height: 34px; padding-left: 30px; }
+.row.sub > .name { color: var(--muted); }
 .tokens { display: flex; flex-direction: column; gap: 6px; }
 .token { display: flex; align-items: center; gap: 8px; }
 .token input { flex: 1 1 0; width: auto; }

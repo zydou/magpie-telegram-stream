@@ -14,6 +14,9 @@ export const defaults: Options = {
   // per-key overrides: { "<key name>": { chat: { chatId, topicId }, tokens: [] } }
   keys: {},
   details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+  // the kinds of tool results streamed while "tool_result" is on: by the
+  // tool's name, plus "image" for any result carrying pictures
+  toolResultDetails: ["read", "bash", "image", "mcp", "others"],
   // a subagent's own stream: its own type filter, and off when empty
   subagentDetails: [],
   minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
@@ -30,10 +33,18 @@ const ms = (v: unknown, fallback: number): number => {
   return Number.isFinite(n) && n >= 0 ? n : fallback
 }
 
+// TOOL_KINDS are the tool-result sub-options, each a kind of tool result a
+// stream may keep; "image" is not a tool's name — any result carrying
+// pictures matches it
+const TOOL_KINDS = ["read", "bash", "image", "mcp", "others"]
+
 export function normalize(raw: unknown): Options {
   const r = obj(raw)
   const o = { ...defaults, ...r } as Options
   o.details = Array.isArray(o.details) ? o.details.map(String) : []
+  o.toolResultDetails = Array.isArray(o.toolResultDetails)
+    ? [...new Set(o.toolResultDetails.map(String).filter((k) => TOOL_KINDS.includes(k)))]
+    : defaults.toolResultDetails.slice()
   o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
   o.tokens = strings(o.tokens)
   o.chat = o.chat && typeof o.chat === "object" && !Array.isArray(o.chat) ? o.chat : { chatId: 0, topicId: 0 }

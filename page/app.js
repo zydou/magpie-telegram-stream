@@ -11,7 +11,7 @@
   var DEFAULTS = {
     enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org",
     chat: { chatId: 0, topicId: 0 }, tokens: [], keys: {},
-    details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], subagentDetails: [], minInterval: 1000, globalInterval: 33,
+    details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], toolResultDetails: ["read", "bash", "image", "mcp", "others"], subagentDetails: [], minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -25,6 +25,15 @@
     ["error", "Errors"],
     ["truncated", "Truncation"],
     ["turn_done", "Done note"],
+  ]
+  // the tool-result sub-options: "image" is not a tool's name — it matches
+  // any result carrying pictures, whichever tool made it
+  var TOOL_KINDS = [
+    ["read", "Read"],
+    ["bash", "Bash"],
+    ["image", "Images"],
+    ["mcp", "MCP"],
+    ["others", "Other tools"],
   ]
 
   var saved = null // the options as the plugin has them
@@ -48,6 +57,10 @@
     r.tokens = Array.isArray(r.tokens) ? r.tokens.map(String).map(function (x) { return x.trim() }).filter(Boolean) : []
     r.keys = normKeys(r.keys)
     r.details = Array.isArray(r.details) ? r.details.map(String) : []
+    var kinds = o && typeof o === "object" && Array.isArray(o.toolResultDetails) ? o.toolResultDetails.map(String) : null
+    r.toolResultDetails = kinds
+      ? TOOL_KINDS.map(function (k) { return k[0] }).filter(function (k) { return kinds.indexOf(k) >= 0 })
+      : TOOL_KINDS.map(function (k) { return k[0] })
     r.subagentDetails = Array.isArray(r.subagentDetails) ? r.subagentDetails.map(String) : []
     r.minInterval = Number(r.minInterval) >= 0 ? Number(r.minInterval) : 1000
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
@@ -129,6 +142,32 @@
     var row = el("div", "row")
     row.append(el("span", "name", t(label)), toggle(on, t(label), fn))
     return row
+  }
+
+  // tool results are a group: the master switch, then the kinds to stream
+  // beneath it. The kinds stay editable while the master is off, dimmed.
+  function toolResultRows() {
+    var wrap = el("div")
+    var sub = el("div", "subgroup")
+    var mark = function () { sub.classList.toggle("off", !draft.details.includes("tool_result")) }
+    wrap.appendChild(checkRow("Tool results", draft.details.includes("tool_result"), function (v) {
+      draft.details = v ? draft.details.concat("tool_result") : draft.details.filter(function (x) { return x !== "tool_result" })
+      mark(); change()
+    }))
+    TOOL_KINDS.forEach(function (k) {
+      var row = el("div", "row sub")
+      row.append(el("span", "name", t(k[1])), toggle(draft.toolResultDetails.includes(k[0]), t(k[1]), function (v) {
+        draft.toolResultDetails = v
+          ? draft.toolResultDetails.concat(k[0]).filter(function (x, i, a) { return a.indexOf(x) === i })
+          : draft.toolResultDetails.filter(function (x) { return x !== k[0] })
+        change()
+      }))
+      sub.appendChild(row)
+    })
+    mark()
+    wrap.appendChild(sub)
+    wrap.appendChild(el("div", "row hint", t("Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it. Subagents' tool results follow the same kinds.")))
+    return wrap
   }
 
   // a token pool, one masked token a row: each row is a password input with
@@ -327,6 +366,7 @@
     st.appendChild(sh)
     var sbox = el("div", "box")
     DETAILS.forEach(function (d) {
+      if (d[0] === "tool_result") { sbox.appendChild(toolResultRows()); return }
       sbox.appendChild(checkRow(d[1], draft.details.includes(d[0]), function (v) {
         draft.details = v ? draft.details.concat(d[0]) : draft.details.filter(function (x) { return x !== d[0] })
         change()
