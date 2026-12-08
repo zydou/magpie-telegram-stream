@@ -1,59 +1,158 @@
 // reply.mts — reading a reply in each API's own shape: its content blocks
 // (one message each), its token counts, whether it ends the turn or asks
 // for a tool, whether it was cut off, and why it failed.
+//
+// A reply may carry pictures: Gemini's inlineData parts, a Chat model's
+// image_url parts (a data: URL, where OpenRouter and AIHubMix put them),
+// Responses' image_generation_call items. They are blocks of their own,
+// like text — stream.mts sends each run as one rich message with the
+// pictures embedded.
+import type { ImagePart } from "./types.mts"
 
 type Body = Record<string, any>
 const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object"
 
-export type BlockKind = "thinking" | "text" | "tool_use"
-export interface ReplyBlock { kind: BlockKind; text?: string; name?: string; input?: unknown }
+export type BlockKind = "thinking" | "text" | "tool_use" | "image"
+export interface ReplyBlock { kind: BlockKind; text?: string; name?: string; input?: unknown; images?: ImagePart[] }
+
+// put appends b, folding a run of images into the one block they share: a
+// reply's several pictures ride one message, with text still between them
+// splitting the run.
+function put(out: ReplyBlock[], b: ReplyBlock | null): void {
+  if (!b) return
+  if (b.kind === "image") {
+    const last = out.at(-1)
+    if (last && last.kind === "image") { last.images!.push(...b.images!); return }
+  }
+  out.push(b)
+}
+
+// dataImage reads an image a reply carries inline: a base64 data: URL is the
+// only form that embeds without a fetch, and the only one taken.
+function dataImage(url: unknown): ImagePart | null {
+  if (typeof url !== "string" || !url.startsWith("data:")) return null
+  const comma = url.indexOf(",")
+  if (comma < 0) return null
+  const meta = url.slice(5, comma)
+  if (!meta.includes("base64")) return null
+  const mediaType = meta.split(";")[0] ?? ""
+  if (!mediaType.startsWith("image/")) return null
+  const data = url.slice(comma + 1).replace(/\s+/g, "")
+  return data ? { mediaType, data } : null
+}
+
+// imageFormat: an image_generation_call's output_format as a media type
+function imageFormat(f: unknown): string {
+  switch (typeof f === "string" ? f.toLowerCase() : "") {
+    case "png": return "image/png"
+    case "jpeg": case "jpg": return "image/jpeg"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    default: return ""
+  }
+}
+
+// sniff names an image by its base64 head, for one whose reply doesn't say
+// (image_generation_call usually has no output_format)
+function sniff(data: string): string {
+  const head = data.slice(0, 12)
+  if (head.startsWith("iVBORw0KGgo")) return "image/png"
+  if (head.startsWith("/9j/")) return "image/jpeg"
+  if (head.startsWith("R0lGOD")) return "image/gif"
+  if (head.startsWith("UklGR")) return "image/webp"
+  return "image/png"
+}
 
 // blocks: the reply's content blocks, in the reply's own API shape (the same
 // reply the client got, streamed replies assembled by magpie). Each block is
-// its own event; tool_use carries its arguments whole.
+// its own event; tool_use carries its arguments whole; an image block carries
+// pictures as base64, grouped in the order the reply gives them.
 export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
   if (!isObj(reply)) return []
+  const out: ReplyBlock[] = []
   switch (protocol) {
     case "anthropic": {
       if (reply.type === "error") return []
       const parts = Array.isArray(reply.content) ? reply.content : []
-      return parts.filter((p: unknown) => isObj(p) && ["thinking", "text", "tool_use"].includes(p.type))
-        .map((p: Body): ReplyBlock => p.type === "thinking" ? { kind: "thinking", text: String(p.thinking ?? "") }
-          : p.type === "text" ? { kind: "text", text: String(p.text ?? "") }
-          : { kind: "tool_use", name: String(p.name ?? ""), input: p.input })
+      for (const p of parts) {
+        if (!isObj(p)) continue
+        if (p.type === "thinking") put(out, { kind: "thinking", text: String(p.thinking ?? "") })
+        else if (p.type === "text") put(out, { kind: "text", text: String(p.text ?? "") })
+        else if (p.type === "tool_use") put(out, { kind: "tool_use", name: String(p.name ?? ""), input: p.input })
+      }
+      return out
     }
     case "gemini": {
       const c = Array.isArray(reply.candidates) ? reply.candidates[0] : undefined
       const parts = c?.content && Array.isArray(c.content.parts) ? c.content.parts : []
-      return parts.map((p: unknown): ReplyBlock | null => {
-        if (!isObj(p)) return null
-        if (p.functionCall) return { kind: "tool_use", name: String(p.functionCall.name ?? ""), input: p.functionCall.args }
-        if (typeof p.text !== "string") return null
-        return p.thought !== true ? { kind: "text", text: p.text } : { kind: "thinking", text: p.text }
-      }).filter((b: ReplyBlock | null): b is ReplyBlock => b !== null)
+      for (const p of parts) {
+        if (!isObj(p)) continue
+        const inl = isObj(p.inlineData) ? p.inlineData : isObj(p.inline_data) ? p.inline_data : null
+        if (p.functionCall) {
+          put(out, { kind: "tool_use", name: String(p.functionCall.name ?? ""), input: p.functionCall.args })
+        } else if (inl) {
+          // a picture the model made; a thought picture is the model's own
+          // working, as its thought text is
+          if (p.thought === true) continue
+          const data = typeof inl.data === "string" ? inl.data.replace(/\s+/g, "") : ""
+          if (!data) continue
+          put(out, { kind: "image", images: [{ mediaType: String(inl.mimeType ?? inl.mime_type ?? "") || sniff(data), data }] })
+        } else if (typeof p.text === "string") {
+          put(out, p.thought === true ? { kind: "thinking", text: p.text } : { kind: "text", text: p.text })
+        }
+      }
+      return out
     }
     case "responses": {
-      const out = Array.isArray(reply.output) ? reply.output : []
-      return out.map((i: unknown): ReplyBlock | null => {
-        if (!isObj(i)) return null
-        if (i.type === "message" && Array.isArray(i.content))
-          return { kind: "text", text: i.content.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n") }
-        if (i.type === "reasoning")
-          return { kind: "thinking", text: (Array.isArray(i.summary) ? i.summary : []).map((s: unknown) => isObj(s) && typeof s.text === "string" ? s.text : "").join("\n") }
-        if (typeof i.type === "string" && i.type.endsWith("_call") && i.name)
-          return { kind: "tool_use", name: i.name, input: safeJson(i.arguments ?? i.input) }
-        return null
-      }).filter((b: ReplyBlock | null): b is ReplyBlock => b !== null)
+      const items = Array.isArray(reply.output) ? reply.output : []
+      for (const i of items) {
+        if (!isObj(i)) continue
+        if (i.type === "image_generation_call") {
+          const data = typeof i.result === "string" ? i.result.replace(/\s+/g, "") : ""
+          if (data) put(out, { kind: "image", images: [{ mediaType: imageFormat(i.output_format) || sniff(data), data }] })
+        } else if (i.type === "message" && Array.isArray(i.content)) {
+          put(out, { kind: "text", text: i.content.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n") })
+        } else if (i.type === "reasoning") {
+          put(out, { kind: "thinking", text: (Array.isArray(i.summary) ? i.summary : []).map((s: unknown) => isObj(s) && typeof s.text === "string" ? s.text : "").join("\n") })
+        } else if (typeof i.type === "string" && i.type.endsWith("_call") && i.name) {
+          put(out, { kind: "tool_use", name: i.name, input: safeJson(i.arguments ?? i.input) })
+        }
+      }
+      return out
     }
     default: { // chat
       const choice = Array.isArray(reply.choices) ? reply.choices[0] : undefined
       const m = choice?.message
       if (!isObj(m)) return []
-      const out: ReplyBlock[] = []
-      if (typeof m.content === "string" && m.content) out.push({ kind: "text", text: m.content })
-      else if (Array.isArray(m.content)) for (const p of m.content) if (isObj(p) && typeof p.text === "string") out.push({ kind: "text", text: p.text })
+      if (typeof m.content === "string" && m.content) {
+        put(out, { kind: "text", text: m.content })
+      } else if (Array.isArray(m.content)) {
+        for (const p of m.content) {
+          if (!isObj(p)) continue
+          if (typeof p.text === "string") put(out, { kind: "text", text: p.text })
+          else if (p.type === "image_url") {
+            const img = dataImage(isObj(p.image_url) ? p.image_url.url : undefined)
+            if (img) put(out, { kind: "image", images: [img] })
+          }
+        }
+      }
+      // OpenRouter and AIHubMix put the pictures beside the content: an
+      // images list of image_url parts, or multi_mod_content inline_data
+      if (Array.isArray(m.images))
+        for (const im of m.images) {
+          if (!isObj(im)) continue
+          const img = dataImage(isObj(im.image_url) ? im.image_url.url : im.url)
+          if (img) put(out, { kind: "image", images: [img] })
+        }
+      if (Array.isArray(m.multi_mod_content))
+        for (const p of m.multi_mod_content) {
+          const inl = isObj(p) && (isObj(p.inline_data) ? p.inline_data : isObj(p.inlineData) ? p.inlineData : null)
+          if (!inl || typeof inl.data !== "string") continue
+          const data = inl.data.replace(/\s+/g, "")
+          if (data) put(out, { kind: "image", images: [{ mediaType: String(inl.mime_type ?? inl.mimeType ?? "") || sniff(data), data }] })
+        }
       if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) if (isObj(c) && c.function)
-        out.push({ kind: "tool_use", name: String(c.function.name ?? ""), input: safeJson(c.function.arguments) })
+        put(out, { kind: "tool_use", name: String(c.function.name ?? ""), input: safeJson(c.function.arguments) })
       return out
     }
   }
@@ -88,7 +187,9 @@ export function ending(reply: unknown, protocol?: string): Ending {
     case "responses": {
       if (reply.status != null && reply.status !== "completed") return { done: false, text: "" }
       if (!Array.isArray(reply.output)) return { done: false, text: "" }
-      if (reply.output.some((i: unknown) => isObj(i) && typeof i.type === "string" && i.type.endsWith("_call"))) return { done: false, text: "" }
+      // a call the client still has to run holds the turn; an image one ran
+      // server-side and its result is already in the reply
+      if (reply.output.some((i: unknown) => isObj(i) && typeof i.type === "string" && i.type.endsWith("_call") && i.type !== "image_generation_call")) return { done: false, text: "" }
       const text = reply.output
         .filter((i: unknown) => isObj(i) && i.type === "message" && Array.isArray(i.content))
         .flatMap((i: Record<string, any>) => i.content.filter((c: unknown) => isObj(c) && typeof c.text === "string" && c.type !== "reasoning").map((c: Record<string, any>) => c.text))

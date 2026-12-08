@@ -25,11 +25,15 @@ import { createSender } from "./sender.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
 import { split_text } from "./telegram.mts"
-import type { Bot, FooterTarget, HookContext, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
+import type { Bot, FooterTarget, HookContext, ImagePart, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
 
 const RICH_CHARS = 32000
 const TITLE_CHARS = 30
 const STALE = 24 * 3600 * 1000
+// a multipart photo may be 10 MB, any other file 50 MB (bots/api.md); a
+// picture past the photo limit still goes, as a document
+const PHOTO_MOST = 10_000_000
+const MEDIA_MOST = 50_000_000
 
 const names: Record<string, string> = {
   claude: "Claude Code", "claude-desktop": "Claude Desktop", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode",
@@ -94,6 +98,29 @@ export function createStream({ bot }: { bot: Bot }): Stream {
   // unique ids for embedded media: the queue merges several results into one
   // message, and their ids must not collide there
   let mediaSeq = 0
+
+  // embed: the pictures of one event as a rich message's media — a
+  // tg://photo (or tg://document) link each, and the attach:// part the link
+  // names. JPEG and PNG render as photos; anything else, and a photo too
+  // large for Telegram's 10 MB photo limit, goes as a document; past the
+  // 50 MB upload limit the picture is left out. Ids come from one counter:
+  // a merge folds several events' pictures into one message.
+  function embed(images: ImagePart[]): { media: MediaPart[]; links: string } {
+    const media: MediaPart[] = []
+    const links: string[] = []
+    for (const img of images) {
+      const data = String(img.data ?? "").replace(/\s+/g, "")
+      if (!data) continue
+      const bytes = Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0)
+      if (bytes > MEDIA_MOST) continue
+      const photo = (img.mediaType === "image/jpeg" || img.mediaType === "image/png") && bytes <= PHOTO_MOST
+      const kind = photo ? "photo" : "document"
+      const id = `im${++mediaSeq}`
+      media.push({ id, kind, mediaType: img.mediaType || "image/png", data })
+      links.push(`![](tg://${kind}?id=${id})`)
+    }
+    return { media, links: links.join("\n\n") }
+  }
 
   function skip(o: Options, where: string, why: string): undefined {
     log(o, "skip", { where, why })
@@ -195,16 +222,10 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             // tg://photo?id= link each, uploaded as a media attachment), so
             // several images and the text ride one message — and the queue
             // may merge several results' pictures into one, up to 50
-            const media: MediaPart[] = []
-            const embeds = r.images.map((img) => {
-              const kind = img.mediaType === "image/jpeg" || img.mediaType === "image/png" ? "photo" : "document"
-              const id = `im${++mediaSeq}`
-              media.push({ id, kind, mediaType: img.mediaType || "image/png", data: img.data })
-              return `![](tg://${kind}?id=${id})`
-            })
+            const { media, links } = embed(r.images)
             let said = `📤 **${r.name || "result"}**`
             if (r.text.trim()) said += `\n\`\`\`\n${r.text}\n\`\`\``
-            if (embeds.length) said += `\n\n${embeds.join("\n\n")}`
+            if (links) said += `\n\n${links}`
             deliver(o, ctx, to, target, "📤", said, {}, "tool_result", media)
           }
         }
@@ -246,14 +267,23 @@ export function createStream({ bot }: { bot: Bot }): Stream {
       let textJob: Promise<SentMessage | null> | null = null
       if (!failed) {
         for (const b of blocks(reply, ctx?.protocol)) {
+          // an image is content of the reply as its text is: the text detail
+          // gates it
           const kind = b.kind === "thinking" ? "thinking" : b.kind === "tool_use" ? "tool_use" : "text"
           if (!want.includes(kind)) continue
-          const text = String(b.text ?? "").trim()
           if (b.kind === "tool_use") {
             if (!b.name) continue
             const args = JSON.stringify(b.input, null, 2) || "{}"
             deliver(o, ctx, to, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage, "tool_use")
-          } else if (text) {
+          } else if (b.kind === "image") {
+            // a picture the reply carries (an image model's answer): its own
+            // message, embedded as a rich message's media — never edited, so
+            // the ✅ flip has no upload to repeat
+            const { media, links } = embed(b.images ?? [])
+            if (links) deliver(o, ctx, to, target, "🖼️", `🖼️\n\n${links}`, usage, null, media)
+          } else {
+            const text = String(b.text ?? "").trim()
+            if (!text) continue
             const emoji = kind === "thinking" ? "💭" : "⏳"
             const job = deliver(o, ctx, to, target, emoji, text, usage, null)
             if (emoji === "⏳") textJob = job

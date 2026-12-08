@@ -456,6 +456,101 @@ test("a format Telegram cannot show as a photo embeds as a document", async () =
   if (rich.media[0].media.type !== "document") throw new Error(`webp went as ${rich.media[0].media.type}`)
 })
 
+// a reply may carry pictures: Gemini puts them in inlineData parts, a Chat
+// model in image_url parts beside the content, Responses in an
+// image_generation_call item
+function capture_calls() {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], body: init.body })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  return calls
+}
+
+const geminiRequest = () => JSON.stringify({
+  model: "gemini-3-pro-image",
+  tools: [{ functionDeclarations: [{ name: "draw" }] }],
+  contents: [{ role: "user", parts: [{ text: "draw the wave logo" }] }],
+})
+const geminiReply = (parts) => JSON.stringify({ candidates: [{ content: { role: "model", parts } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } })
+
+test("pictures a Gemini reply carries ride one rich message, the real bytes", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "gemini", options: { ...o, details: ["text"] } })
+  onRequest(geminiRequest(), c)
+  onResponse(geminiReply([
+    { text: "here it is" },
+    { inlineData: { mimeType: "image/png", data: IMG_B64 } },
+    { inlineData: { mimeType: "image/png", data: IMG_B64 } },
+  ]), c)
+  await settled()
+  const multipart = calls.filter((x) => x.body instanceof FormData)
+  if (multipart.length !== 1) throw new Error(`expected one picture message, got ${multipart.length}`)
+  const form = multipart[0].body
+  if (form.get("message_thread_id") !== "3") throw new Error("wrong topic")
+  const rich = JSON.parse(String(form.get("rich_message")))
+  if (!rich.markdown.startsWith("🖼️")) throw new Error(`picture body wrong: ${rich.markdown}`)
+  if (rich.media.length !== 2 || !rich.markdown.includes("tg://photo?id=")) throw new Error(`bad media: ${JSON.stringify(rich.media)}`)
+  for (const entry of rich.media) {
+    const blob = form.get(entry.id)
+    if (!(blob instanceof Blob) || !Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
+  }
+  // the text went on its own, and the ✅ flip re-sent no picture
+  const texts = calls.filter((x) => x.method === "sendRichMessage" && !(x.body instanceof FormData))
+  if (!texts.some((x) => JSON.parse(String(x.body)).rich_message.markdown.includes("here it is"))) throw new Error("no text message")
+  const edits = calls.filter((x) => x.method === "editMessageText")
+  if (edits.length !== 1 || String(edits[0].body).includes("tg://")) throw new Error("the flip carried the picture")
+})
+
+test("a Chat reply's inline picture (a data: URL) is embedded too", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "chat", options: { ...o, details: ["text"] } })
+  onRequest(JSON.stringify({ model: "m", tools: [{ type: "function", function: { name: "draw" } }], messages: [{ role: "user", content: "draw one" }] }), c)
+  onResponse(JSON.stringify({
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "made it", images: [{ type: "image_url", image_url: { url: `data:image/png;base64,${IMG_B64}` } }] } }],
+    usage: { prompt_tokens: 3, completion_tokens: 4 },
+  }), c)
+  await settled()
+  const multipart = calls.filter((x) => x.body instanceof FormData)
+  if (multipart.length !== 1) throw new Error(`expected one picture message, got ${multipart.length}`)
+  const rich = JSON.parse(String(multipart[0].body.get("rich_message")))
+  if (rich.media.length !== 1 || !rich.markdown.includes("tg://photo?id=")) throw new Error(`bad media: ${JSON.stringify(rich.media)}`)
+  const blob = multipart[0].body.get(rich.media[0].id)
+  if (!Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
+})
+
+test("a Responses image_generation_call is embedded, its format sniffed, the turn ended", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "responses", options: { ...o, details: ["text"] } })
+  onRequest(JSON.stringify({
+    model: "m",
+    tools: [{ type: "function", name: "draw" }],
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "draw" }] }],
+  }), c)
+  onResponse(JSON.stringify({
+    id: "resp_1",
+    status: "completed",
+    output: [
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "here" }] },
+      { type: "image_generation_call", id: "ig_1", status: "completed", result: IMG_B64 },
+    ],
+    usage: { input_tokens: 3, output_tokens: 4 },
+  }), c)
+  await settled()
+  const multipart = calls.filter((x) => x.body instanceof FormData)
+  if (multipart.length !== 1) throw new Error(`expected one picture message, got ${multipart.length}`)
+  const rich = JSON.parse(String(multipart[0].body.get("rich_message")))
+  if (rich.media.length !== 1 || !rich.markdown.includes("tg://photo?id=")) throw new Error(`bad media: ${JSON.stringify(rich.media)}`)
+  const blob = multipart[0].body.get(rich.media[0].id)
+  if (!Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
+  // an image_generation_call runs server-side: the turn still ends, ✅ flipped
+  const edits = calls.filter((x) => x.method === "editMessageText")
+  if (edits.length !== 1) throw new Error(`expected the ⏳ flip, got ${edits.length}`)
+  if (!JSON.parse(String(edits[0].body)).rich_message.markdown.includes("✅")) throw new Error("no ✅ on the flip")
+})
+
 test("error streams the reply's own failure text; a failed turn does not repeat it", async () => {
   const o2 = { ...o, details: ["error", "turn_done"] }
   const c = ctx({ options: o2 })
