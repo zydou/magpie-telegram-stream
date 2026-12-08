@@ -77,7 +77,10 @@ const baseOf = (ctx?: HookContext): string => {
 // (the request body again; onRequest's own line already carries it).
 function hookCtx(ctx?: HookContext): Record<string, unknown> {
   if (!ctx || typeof ctx !== "object") return {}
-  const { signal, options, state, ...rest } = ctx as Record<string, unknown>
+  // request: the host hands the whole request back on onResponse, and the
+  // onRequest line already carries it — logging it twice makes one huge
+  // turn's lines fill the debug file, and its restart wipes the evidence
+  const { signal, options, state, request, ...rest } = ctx as Record<string, unknown>
   return rest
 }
 

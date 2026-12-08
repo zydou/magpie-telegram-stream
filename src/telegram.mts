@@ -51,11 +51,15 @@ export async function classify(
   log: Trace = null,
 ): Promise<SendResult> {
   const url = `${String(server).replace(/\/+$/, "")}/bot${token}/${method}`
+  // the host a call went to, for the trace: api.telegram.org, or the proxy
+  // a deployment is configured with — the rest of the URL names the bot
+  let host = ""
+  try { host = new URL(url).host } catch {}
   let err = ""
   let tries = 0 // transport/5xx/unreadable attempts spent, of RETRIES
   let floods = 0 // 429 waits spent, of FLOOD_RETRIES
   for (;;) {
-    log?.("call", { method, params })
+    log?.("call", { method, host, params })
     let status = 0
     let body = ""
     try {
