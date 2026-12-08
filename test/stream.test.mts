@@ -410,7 +410,7 @@ function imageRequest(b64 = IMG_B64, media = "image/png") {
   })
 }
 
-test("an image a tool read is sent as a photo — the real bytes, once", async () => {
+test("an image a tool read is embedded in the rich message — the real bytes, once", async () => {
   const calls = []
   globalThis.fetch = async (url, init) => {
     const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
@@ -422,64 +422,38 @@ test("an image a tool read is sent as a photo — the real bytes, once", async (
   onRequest(imageRequest(), c)
   onRequest(imageRequest(), c) // a retried request carries the same image again
   await settled()
-  const photos = calls.filter((x) => x.method === "sendPhoto")
-  if (photos.length !== 1) throw new Error(`expected exactly one photo, got ${photos.length}: ${calls.map((x) => x.method)}`)
-  const form = photos[0].body
-  if (!(form instanceof FormData)) throw new Error("the photo was not multipart")
+  const multipart = calls.filter((x) => x.body instanceof FormData)
+  if (multipart.length !== 1) throw new Error(`expected one rich message with media, got ${multipart.length}`)
+  if (multipart[0].method !== "sendRichMessage") throw new Error(`media went via ${multipart[0].method}`)
+  const form = multipart[0].body
   if (form.get("chat_id") !== "-10042" || form.get("message_thread_id") !== "3") throw new Error("wrong target")
-  const blob = form.get("photo")
-  if (!(blob instanceof Blob)) throw new Error("no photo field")
+  const rich = JSON.parse(String(form.get("rich_message")))
+  if (!rich.markdown.includes("tg://photo?id=")) throw new Error(`no embed link: ${rich.markdown}`)
+  if (rich.media.length !== 1) throw new Error(`expected one media entry, got ${rich.media.length}`)
+  const entry = rich.media[0]
+  if (entry.media.type !== "photo" || entry.media.media !== `attach://${entry.id}`) throw new Error(`bad media entry: ${JSON.stringify(entry)}`)
+  const blob = form.get(entry.id)
+  if (!(blob instanceof Blob)) throw new Error("no attach:// part")
   if (blob.size !== IMG_BYTES.length) throw new Error(`photo size ${blob.size} != ${IMG_BYTES.length}`)
-  const got = Buffer.from(await blob.arrayBuffer())
-  if (!got.equals(IMG_BYTES)) throw new Error("the photo bytes differ from the file")
-  if (!String(form.get("caption")).includes("Read")) throw new Error(`caption lost the tool name: ${form.get("caption")}`)
+  if (!Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
 })
 
-test("a photo Telegram refuses goes as a document instead", async () => {
+test("a format Telegram cannot show as a photo embeds as a document", async () => {
   const calls = []
   globalThis.fetch = async (url, init) => {
     const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
-    calls.push(m[1])
-    if (m[1] === "sendPhoto")
-      return new Response(JSON.stringify({ ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }), { status: 400, headers: { "content-type": "application/json" } })
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
-  }
-  const c = ctx({ options: { ...o, details: ["tool_result"] } })
-  onRequest(req(), c)
-  onRequest(imageRequest(), c)
-  await settled()
-  if (!calls.includes("sendPhoto")) throw new Error("no photo attempt")
-  if (!calls.includes("sendDocument")) throw new Error("no document fallback")
-})
-
-test("a chat-level refusal is not retried as a document", async () => {
-  const calls = []
-  globalThis.fetch = async (url) => {
-    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
-    calls.push(m[1])
-    return new Response(JSON.stringify({ ok: false, description: "Bad Request: TOPIC_CLOSED" }), { status: 400, headers: { "content-type": "application/json" } })
-  }
-  const c = ctx({ options: { ...o, details: ["tool_result"] } })
-  onRequest(req(), c)
-  onRequest(imageRequest(), c)
-  await settled()
-  if (!calls.includes("sendPhoto")) throw new Error("no photo attempt")
-  if (calls.includes("sendDocument")) throw new Error("a closed topic was retried as a document")
-})
-
-test("a format Telegram cannot show as a photo goes straight as a document", async () => {
-  const calls = []
-  globalThis.fetch = async (url) => {
-    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
-    calls.push(m[1])
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+    calls.push({ method: m[1], body: init.body })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
   }
   const c = ctx({ options: { ...o, details: ["tool_result"] } })
   onRequest(req(), c)
   onRequest(imageRequest(Buffer.from("RIFF....WEBP").toString("base64"), "image/webp"), c)
   await settled()
-  if (calls.includes("sendPhoto")) throw new Error("a webp should not go as a photo")
-  if (!calls.includes("sendDocument")) throw new Error("no document send")
+  const form = calls.find((x) => x.body instanceof FormData)?.body
+  if (!(form instanceof FormData)) throw new Error("no multipart rich message")
+  const rich = JSON.parse(String(form.get("rich_message")))
+  if (!rich.markdown.includes("tg://document?id=")) throw new Error(`no document link: ${rich.markdown}`)
+  if (rich.media[0].media.type !== "document") throw new Error(`webp went as ${rich.media[0].media.type}`)
 })
 
 test("error streams the reply's own failure text; a failed turn does not repeat it", async () => {

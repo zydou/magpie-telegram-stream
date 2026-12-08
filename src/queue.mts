@@ -16,8 +16,12 @@
 // reorders — the merged job keeps the earlier position — and only jobs not
 // yet started merge. A job with no mergeKey never merges.
 //
-// A job is { topic, mergeKey, body, footer, emoji, pool, run(job) }. enqueue
-// answers a promise that settles when the job has run (or been merged).
+import type { MediaPart } from "./types.mts"
+
+// A job is { topic, mergeKey, body, footer, emoji, pool, media, run(job) }.
+// enqueue answers a promise that settles when the job has run (or been
+// merged). Media embeds merge with the text: one backlogged message can
+// carry several tool results' pictures.
 
 // A rich message takes up to 32768 UTF-8 characters and 500 blocks
 // (bots/api/rich-messages.md). A merged body must stay under both: RICH_CHARS
@@ -25,6 +29,7 @@
 // fenced code block, so MERGE_JOBS caps how many may fold together.
 const MERGE_MOST = 32000 // chars; the rich text limit minus room for the footer
 const MERGE_JOBS = 100 // fenced blocks; well under the 500-block limit
+const MERGE_MEDIA = 50 // the rich message's media attachment limit
 
 export interface Job<T = unknown> {
   topic: number
@@ -33,6 +38,7 @@ export interface Job<T = unknown> {
   footer: string
   emoji: string
   pool: number
+  media: MediaPart[]
   merged: number
   run: (job: Job<T>) => T | Promise<T>
   promise: Promise<T>
@@ -72,8 +78,10 @@ export function makeQueue({ pause, gap, globalGap, clock }: QueueOptions = {}): 
     const tail = lane.items.at(-1)
     if (tail && job.mergeKey && tail.mergeKey === job.mergeKey && tail.topic === job.topic &&
         tail.merged < MERGE_JOBS &&
+        tail.media.length + job.media.length <= MERGE_MEDIA &&
         tail.body.length + job.body.length + 2 <= MERGE_MOST) {
       tail.body = `${tail.body}\n\n${job.body}`
+      tail.media.push(...job.media)
       tail.merged += 1
       return tail.promise
     }
@@ -129,12 +137,13 @@ export interface JobInit<T> {
   footer: string
   emoji: string
   pool?: number
+  media?: MediaPart[]
   run: (job: Job<T>) => T | Promise<T>
 }
 
-export function makeJob<T = unknown>({ topic, mergeKey = null, body, footer, emoji, pool = 1, run }: JobInit<T>): Job<T> {
+export function makeJob<T = unknown>({ topic, mergeKey = null, body, footer, emoji, pool = 1, media = [], run }: JobInit<T>): Job<T> {
   let resolve!: (value: T) => void
   let reject!: (reason: unknown) => void
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
-  return { topic, mergeKey, body, footer, emoji, pool, run, promise, resolve, reject, merged: 1 }
+  return { topic, mergeKey, body, footer, emoji, pool, media, run, promise, resolve, reject, merged: 1 }
 }

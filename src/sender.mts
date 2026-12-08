@@ -6,13 +6,12 @@ import { render as renderFooter } from "./footer.mts"
 import { makeJob, makeQueue, type Job, type Queue } from "./queue.mts"
 import { split_text } from "./telegram.mts"
 import { pickToken, tokensOf } from "./targets.mts"
-import type { Bot, HookKey, ImagePart, Options, SendContext, SentMessage, Target } from "./types.mts"
+import type { Bot, HookKey, MediaPart, Options, SendContext, SentMessage, Target } from "./types.mts"
 
 const RICH_CHARS = 32000
 
 export interface Sender {
-  deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null): Promise<SentMessage | null>
-  photo(o: Options, ctx: SendContext, to: Target, emoji: string, image: ImagePart, caption: string): void
+  deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null, media?: MediaPart[]): Promise<SentMessage | null>
   enqueue(o: Options, to: Target, job: Job<any>): void
   post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string): Promise<SentMessage | null>
   pick(o: Options, key: HookKey | undefined, chat: number | string): string
@@ -63,10 +62,13 @@ export function createSender({ bot }: { bot: Bot }): Sender {
   // post: the pieces of one message, sent in order, answering the last id.
   // Callers inside a queue job use it directly; enqueuing from inside a job
   // would wait on itself.
-  async function post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string): Promise<SentMessage | null> {
+  async function post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string, media: MediaPart[] = []): Promise<SentMessage | null> {
     let id: number | null = null
     for (const piece of pieces) {
-      const r = await bot.send(cfg, to, piece, footer)
+      // an embedded picture travels with the piece that links it (a split
+      // body's links stay whole — split_text cuts at newlines)
+      const mine = media.filter((m) => piece.includes(`tg://${m.kind}?id=${m.id}`))
+      const r = await bot.send(cfg, to, piece, footer, mine)
       if (r.ok && r.id) id = r.id
     }
     // the sent message's id and the bot that sent it: the turn-end flips the
@@ -76,37 +78,25 @@ export function createSender({ bot }: { bot: Bot }): Sender {
 
   // send: queue one message for its chat, in order. mergeKey lets a backed-up
   // queue fold consecutive same-topic tool events into one message.
-  function send(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null): Promise<SentMessage | null> {
+  function send(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> {
     const footer = renderFooter({ ...o, status: emoji, key_name: o.key_name ?? ctx.key?.name ?? "" }, ctx.target, ctx.usage)
     // the token is chosen when the job runs, not when it is queued: a long
     // backlog should still spread across the pool
     const job = makeJob<SentMessage | null>({
-      topic: to.topicId, mergeKey, body, footer, emoji,
+      topic: to.topicId, mergeKey, body, footer, emoji, media,
       pool: tokensOf(o, { key: ctx.key }).length, // the lane paces per bot: gap / pool
-      run: (j) => post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, split_text(j.body, RICH_CHARS), j.footer, emoji),
+      run: (j) => post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, split_text(j.body, RICH_CHARS), j.footer, emoji, j.media),
     })
     enqueue(o, to, job)
     return job.promise
-  }
-
-  // photo: an image rides the chat's lane like any message — same order, same
-  // pacing, same token rotation. Nothing to flip later, so no message comes
-  // back.
-  function photo(o: Options, ctx: SendContext, to: Target, emoji: string, image: ImagePart, caption: string): void {
-    const job = makeJob<void>({
-      topic: to.topicId, mergeKey: null, body: caption, footer: "", emoji,
-      pool: tokensOf(o, { key: ctx.key }).length,
-      run: async () => { await bot.photo({ ...o, token: pick(o, ctx.key, to.chatId) }, to, image, caption) },
-    })
-    enqueue(o, to, job)
   }
 
   function enqueue(o: Options, to: Target, job: Job<any>): void {
     dispatch(queueFor(o).enqueue(String(to.chatId), job))
   }
 
-  function deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null): Promise<SentMessage | null> {
-    return send(o, ctx, to, emoji, body, mergeKey)
+  function deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> {
+    return send(o, ctx, to, emoji, body, mergeKey, media)
   }
 
   // settled waits for every queued send and flip. A flip is queued behind
@@ -129,5 +119,5 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     tokenTurn.clear()
   }
 
-  return { deliver, photo, enqueue, post, pick, settled, reset }
+  return { deliver, enqueue, post, pick, settled, reset }
 }

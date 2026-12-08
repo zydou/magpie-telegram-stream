@@ -69,6 +69,18 @@ test("merging stops at the job cap, so a burst becomes several messages not one 
   if (parts.join(",") !== "100,100,50") throw new Error(`merge groups wrong: ${parts}`)
 })
 
+test("merging folds media in too, so a backlog's pictures ride one message", async () => {
+  const runs = []
+  const q = makeQueue({ gap: () => 20, globalGap: () => 0 })
+  const job = (body, media = []) => makeJob({ topic: 3, mergeKey: "tool_result", body, footer: "f", emoji: "📤", media, run: (x) => { runs.push({ body: x.body, media: x.media.length }) } })
+  q.enqueue(1, job("first"))
+  q.enqueue(1, job("a", [{ id: "m1", kind: "photo", mediaType: "image/png", data: "" }]))
+  q.enqueue(1, job("b", [{ id: "m2", kind: "photo", mediaType: "image/png", data: "" }]))
+  await q.settled()
+  if (runs.length !== 2) throw new Error(`expected 2 messages, got ${runs.length}`)
+  if (runs[1].media !== 2) throw new Error(`the merged message lost its pictures: ${runs[1].media}`)
+})
+
 test("merging stops at the character cap", async () => {
   const h = harness({ gap: 20 })
   h.enqueue(1, h.job("first"))

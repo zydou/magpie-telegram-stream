@@ -95,9 +95,18 @@ export interface BotConfig {
 // picture): base64 as the API carried it, and its media type
 export interface ImagePart { mediaType: string; data: string }
 
+// an image embedded in a rich message: the text references it as
+// tg://photo?id=<id> (or tg://document?id=<id>), and the id names the
+// attach:// part uploaded with the message
+export interface MediaPart {
+  id: string
+  kind: "photo" | "document"
+  mediaType: string
+  data: string // base64
+}
+
 export interface Bot {
-  send(cfg: BotConfig, to: Target, body: string, footer: string): Promise<SendResult>
-  photo(cfg: BotConfig, to: Target, image: ImagePart, caption: string): Promise<SendResult>
+  send(cfg: BotConfig, to: Target, body: string, footer: string, media?: MediaPart[]): Promise<SendResult>
   edit(cfg: BotConfig, to: Target, messageId: number, body: string, footer: string): Promise<boolean>
 }
 

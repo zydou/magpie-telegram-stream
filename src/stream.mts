@@ -25,7 +25,7 @@ import { createSender } from "./sender.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
 import { split_text } from "./telegram.mts"
-import type { Bot, FooterTarget, HookContext, ImagePart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
+import type { Bot, FooterTarget, HookContext, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
 
 const RICH_CHARS = 32000
 const TITLE_CHARS = 30
@@ -91,6 +91,9 @@ export function createStream({ bot }: { bot: Bot }): Stream {
   // the titles a session has earned: the newest typed prompt's first words
   const titles = new Map<string, { text: string; seen: number }>()
   const now = (): number => Date.now()
+  // unique ids for embedded media: the queue merges several results into one
+  // message, and their ids must not collide there
+  let mediaSeq = 0
 
   function skip(o: Options, where: string, why: string): undefined {
     log(o, "skip", { where, why })
@@ -106,19 +109,12 @@ export function createStream({ bot }: { bot: Bot }): Stream {
   }
 
   // send: apply the [sub] prefix and the null target, then the sender's queue.
-  function deliver(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, body: string, usage: Usage, mergeKey: string | null = null): Promise<SentMessage | null> | null {
+  function deliver(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, body: string, usage: Usage, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> | null {
     if (!to) return null // a key with no target: silently nothing
     // a subagent's events say so at the head of the body: they share the
     // conversation's topic, and a reader must be able to tell them apart
     const said = target.sub ? `[sub] ${body}` : body
-    return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, said, mergeKey)
-  }
-
-  // deliverPhoto: an image a tool returned, on the same lane as its text
-  function deliverPhoto(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, image: ImagePart, caption: string): void {
-    if (!to) return
-    const said = target.sub ? `[sub] ${caption}` : caption
-    sender.photo(o, { key: ctx?.key, target, usage: {} }, to, emoji, image, said)
+    return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, said, mergeKey, media)
   }
 
   function request(rawBody: unknown, ctx?: HookContext): undefined {
@@ -194,14 +190,22 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             const key = r.id || `${r.name}\u0000${r.text}`
             if (turn.sent.has(key)) continue
             turn.sent.add(key)
-            if (r.text.trim())
-              deliver(o, ctx, to, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
-            // a Read of an image answers with picture blocks, not text: one
-            // photo message each (the image itself, not a description)
-            r.images.forEach((img, i) => {
-              const cap = `📤 ${r.name || "image"}${r.images.length > 1 ? ` (${i + 1}/${r.images.length})` : ""}`
-              deliverPhoto(o, ctx, to, target, "📤", img, cap)
+            // a Read of an image answers with picture blocks, not text: the
+            // pictures embed in the tool result's own rich message (a
+            // tg://photo?id= link each, uploaded as a media attachment), so
+            // several images and the text ride one message — and the queue
+            // may merge several results' pictures into one, up to 50
+            const media: MediaPart[] = []
+            const embeds = r.images.map((img) => {
+              const kind = img.mediaType === "image/jpeg" || img.mediaType === "image/png" ? "photo" : "document"
+              const id = `im${++mediaSeq}`
+              media.push({ id, kind, mediaType: img.mediaType || "image/png", data: img.data })
+              return `![](tg://${kind}?id=${id})`
             })
+            let said = `📤 **${r.name || "result"}**`
+            if (r.text.trim()) said += `\n\`\`\`\n${r.text}\n\`\`\``
+            if (embeds.length) said += `\n\n${embeds.join("\n\n")}`
+            deliver(o, ctx, to, target, "📤", said, {}, "tool_result", media)
           }
         }
       }

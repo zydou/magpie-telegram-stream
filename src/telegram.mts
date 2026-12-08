@@ -18,7 +18,7 @@
 // caller's own fallback is separate. Nothing here throws: send() answers
 // { ok, status?, error? }.
 import { trace } from "./debug.mts"
-import type { BotConfig, ImagePart, SendResult, Target } from "./types.mts"
+import type { BotConfig, MediaPart, SendResult, Target } from "./types.mts"
 
 const RETRIES = 3 // transport trouble, 5xx, an unreadable reply
 const FLOOD_RETRIES = 5 // 429: its own budget — flood control only needs time
@@ -97,8 +97,8 @@ export async function classify(
       continue
     }
     if (parsed.ok !== true) {
-      // the status rides along: a photo refused (dimensions, aspect ratio)
-      // is answered with a document copy, a transport failure is not
+      // the status rides along, so a caller can tell an API refusal from
+      // transport trouble without parsing the message
       return { ok: false, status, error: String(parsed.description ?? body).slice(0, 200) }
     }
     if (parsed.result == null || typeof parsed.result !== "object") {
@@ -134,68 +134,58 @@ export function split_text(text: string, limit: number): string[] {
   return chunks.filter((c) => c.trim() !== "")
 }
 
-const RICH_CHARS = 32000
-const PHOTO_MAX = 10 * 1024 * 1024 // Telegram's photo ceiling; documents take 50 MB
-const PHOTOABLE = ["image/jpeg", "image/png"]
-
-// photo: an image a tool returned (a Read of a screenshot, an MCP tool's
-// picture). JPEG/PNG up to 10 MB go as a photo — a visible bubble; anything
-// else (a GIF, a WebP, an oversized or odd-dimensioned picture Telegram
-// refuses) goes as a document, which keeps the file as it is. The caption is
-// plain text, no parse mode.
-export async function photo(cfg: BotConfig, to: Target, image: ImagePart, caption: string): Promise<SendResult> {
-  const log = trace(cfg)
-  const bytes = Buffer.from(image.data, "base64")
-  const media = image.mediaType || "image/png"
-  const cap = [...caption].slice(0, 1024).join("")
-  if (PHOTOABLE.includes(media) && bytes.byteLength <= PHOTO_MAX) {
-    const r = await sendFile(cfg, to, "sendPhoto", "photo", bytes, media, cap, log)
-    // only a refusal about the picture itself falls through to the document
-    // copy; a chat-level 4xx (TOPIC_CLOSED, chat not found, blocked) would
-    // fail the same way, and transport trouble is classify's own business
-    const pictureRefused = r.status !== undefined && r.status >= 400 && r.status < 500 &&
-      (r.status === 413 || /photo|dimension|aspect|media|image|file/i.test(r.error ?? ""))
-    if (r.ok || !pictureRefused) return r
-  }
-  return sendFile(cfg, to, "sendDocument", "document", bytes, media, cap, log)
-}
-
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" }
 
-async function sendFile(cfg: BotConfig, to: Target, method: string, field: "photo" | "document", bytes: Uint8Array, mediaType: string, caption: string, log: Trace): Promise<SendResult> {
-  const form = new FormData()
-  form.set("chat_id", String(to.chatId))
-  if (to.topicId > 0) form.set("message_thread_id", String(to.topicId))
-  if (caption) form.set("caption", caption)
-  form.set(field, new Blob([bytes], { type: mediaType }), `image.${EXT[mediaType] ?? "img"}`)
-  // the trace carries the image's shape, never its bytes
-  const params: Record<string, unknown> = { chat_id: to.chatId, [field]: { media_type: mediaType, bytes: bytes.byteLength } }
-  if (to.topicId > 0) params.message_thread_id = to.topicId
-  if (caption) params.caption = caption
-  const postForm: Post = async (url) => {
-    const res = await fetch(url, { method: "POST", body: form })
-    return { status: res.status, text: await res.text() }
-  }
-  return classify(method, cfg.token, cfg.server, params, postForm, undefined, log)
-}
+// richBody: the markdown a message carries — the event's own text, and the
+// footer block last (Telegram renders it at the bottom of the rich message)
+const richBody = (body: string, footer: string): string => `${body}\n\n<footer>${footer.replaceAll("\n", "<br/>")}</footer>`
 
 // send: one message, rich first (server-rendered markdown, a footer block),
 // plain on rejection — the caller's own fallback is the one retry that is
-// safe against double-posting (Telegram may have taken the rich one). The
-// answer carries the message's id when Telegram returned one, so a later
-// turn-end can flip the emoji in place (edit).
-export async function send(cfg: BotConfig, to: Target, body: string, footer: string): Promise<SendResult> {
+// safe against double-posting (Telegram may have taken the rich one). With
+// media, the rich message embeds the pictures itself: the body links them as
+// tg://photo?id=… / tg://document?id=…, the rich_message.media array names
+// each link's attach:// part, and the request goes multipart — one message,
+// as many pictures as it carries. The plain fallback keeps the text (the
+// embeds are dropped, the only retry safe against a double post). The answer
+// carries the message's id when Telegram returned one, so a later turn-end
+// can flip the emoji in place (edit).
+export async function send(cfg: BotConfig, to: Target, body: string, footer: string, media: MediaPart[] = []): Promise<SendResult> {
   const log = trace(cfg)
-  const foot = footer.replaceAll("\n", "<br/>")
-  const rich = `${body}\n\n<footer>${foot}</footer>`
-  const params: Record<string, unknown> = {
-    chat_id: to.chatId,
-    rich_message: { markdown: rich },
+  const rich = richBody(body, footer)
+  let r: SendResult
+  if (media.length) {
+    const form = new FormData()
+    form.set("chat_id", String(to.chatId))
+    if (to.topicId > 0) form.set("message_thread_id", String(to.topicId))
+    form.set("rich_message", JSON.stringify({
+      markdown: rich,
+      media: media.map((m) => ({ id: m.id, media: { type: m.kind, media: `attach://${m.id}` } })),
+    }))
+    for (const m of media)
+      form.set(m.id, new Blob([Buffer.from(m.data, "base64")], { type: m.mediaType || "application/octet-stream" }), `${m.id}.${EXT[m.mediaType] ?? "bin"}`)
+    // the trace carries each attachment's shape, never its bytes
+    const params: Record<string, unknown> = {
+      chat_id: to.chatId,
+      rich_message: {
+        markdown: rich,
+        media: media.map((m) => ({ id: m.id, kind: m.kind, media_type: m.mediaType, bytes: Buffer.byteLength(m.data, "base64") })),
+      },
+    }
+    if (to.topicId > 0) params.message_thread_id = to.topicId
+    const postForm: Post = async (url) => {
+      const res = await fetch(url, { method: "POST", body: form })
+      return { status: res.status, text: await res.text() }
+    }
+    r = await classify("sendRichMessage", cfg.token, cfg.server, params, postForm, undefined, log)
+  } else {
+    const params: Record<string, unknown> = { chat_id: to.chatId, rich_message: { markdown: rich } }
+    if (to.topicId > 0) params.message_thread_id = to.topicId
+    r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   }
-  if (to.topicId > 0) params.message_thread_id = to.topicId
-  const r = await classify("sendRichMessage", cfg.token, cfg.server, params, undefined, undefined, log)
   if (r.ok) return r
-  const plain = [...[...body].slice(0, 3500)].join("") + "\n\n" + footer
+  const bare = body.replace(/!\[\]\(tg:\/\/[^)]*\)/g, "").replace(/\n{3,}/g, "\n\n").trim()
+  const plain = [...[...bare].slice(0, 3500)].join("") + "\n\n" + footer
   const p2: Record<string, unknown> = { chat_id: to.chatId, text: plain, link_preview_options: { is_disabled: true } }
   if (to.topicId > 0) p2.message_thread_id = to.topicId
   return classify("sendMessage", cfg.token, cfg.server, p2, undefined, undefined, log)
