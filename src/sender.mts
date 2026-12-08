@@ -6,12 +6,13 @@ import { render as renderFooter } from "./footer.mts"
 import { makeJob, makeQueue, type Job, type Queue } from "./queue.mts"
 import { split_text } from "./telegram.mts"
 import { pickToken, tokensOf } from "./targets.mts"
-import type { Bot, HookKey, Options, SendContext, SentMessage, Target } from "./types.mts"
+import type { Bot, HookKey, ImagePart, Options, SendContext, SentMessage, Target } from "./types.mts"
 
 const RICH_CHARS = 32000
 
 export interface Sender {
   deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null): Promise<SentMessage | null>
+  photo(o: Options, ctx: SendContext, to: Target, emoji: string, image: ImagePart, caption: string): void
   enqueue(o: Options, to: Target, job: Job<any>): void
   post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string): Promise<SentMessage | null>
   pick(o: Options, key: HookKey | undefined, chat: number | string): string
@@ -88,6 +89,18 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     return job.promise
   }
 
+  // photo: an image rides the chat's lane like any message — same order, same
+  // pacing, same token rotation. Nothing to flip later, so no message comes
+  // back.
+  function photo(o: Options, ctx: SendContext, to: Target, emoji: string, image: ImagePart, caption: string): void {
+    const job = makeJob<void>({
+      topic: to.topicId, mergeKey: null, body: caption, footer: "", emoji,
+      pool: tokensOf(o, { key: ctx.key }).length,
+      run: async () => { await bot.photo({ ...o, token: pick(o, ctx.key, to.chatId) }, to, image, caption) },
+    })
+    enqueue(o, to, job)
+  }
+
   function enqueue(o: Options, to: Target, job: Job<any>): void {
     dispatch(queueFor(o).enqueue(String(to.chatId), job))
   }
@@ -116,5 +129,5 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     tokenTurn.clear()
   }
 
-  return { deliver, enqueue, post, pick, settled, reset }
+  return { deliver, photo, enqueue, post, pick, settled, reset }
 }

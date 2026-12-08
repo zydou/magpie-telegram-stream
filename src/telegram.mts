@@ -18,7 +18,7 @@
 // caller's own fallback is separate. Nothing here throws: send() answers
 // { ok, status?, error? }.
 import { trace } from "./debug.mts"
-import type { BotConfig, SendResult, Target } from "./types.mts"
+import type { BotConfig, ImagePart, SendResult, Target } from "./types.mts"
 
 const RETRIES = 3 // transport trouble, 5xx, an unreadable reply
 const FLOOD_RETRIES = 5 // 429: its own budget — flood control only needs time
@@ -97,7 +97,9 @@ export async function classify(
       continue
     }
     if (parsed.ok !== true) {
-      return { ok: false, error: String(parsed.description ?? body).slice(0, 200) }
+      // the status rides along: a photo refused (dimensions, aspect ratio)
+      // is answered with a document copy, a transport failure is not
+      return { ok: false, status, error: String(parsed.description ?? body).slice(0, 200) }
     }
     if (parsed.result == null || typeof parsed.result !== "object") {
       // Telegram took the message; a retry would double-post
@@ -133,6 +135,46 @@ export function split_text(text: string, limit: number): string[] {
 }
 
 const RICH_CHARS = 32000
+const PHOTO_MAX = 10 * 1024 * 1024 // Telegram's photo ceiling; documents take 50 MB
+const PHOTOABLE = ["image/jpeg", "image/png"]
+
+// photo: an image a tool returned (a Read of a screenshot, an MCP tool's
+// picture). JPEG/PNG up to 10 MB go as a photo — a visible bubble; anything
+// else (a GIF, a WebP, an oversized or odd-dimensioned picture Telegram
+// refuses) goes as a document, which keeps the file as it is. The caption is
+// plain text, no parse mode.
+export async function photo(cfg: BotConfig, to: Target, image: ImagePart, caption: string): Promise<SendResult> {
+  const log = trace(cfg)
+  const bytes = Buffer.from(image.data, "base64")
+  const media = image.mediaType || "image/png"
+  const cap = [...caption].slice(0, 1024).join("")
+  if (PHOTOABLE.includes(media) && bytes.byteLength <= PHOTO_MAX) {
+    const r = await sendFile(cfg, to, "sendPhoto", "photo", bytes, media, cap, log)
+    // only an API-level refusal falls through to the document copy; transport
+    // trouble and 5xx are classify's own business
+    if (r.ok || r.status === undefined || r.status < 400 || r.status >= 500) return r
+  }
+  return sendFile(cfg, to, "sendDocument", "document", bytes, media, cap, log)
+}
+
+const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" }
+
+async function sendFile(cfg: BotConfig, to: Target, method: string, field: "photo" | "document", bytes: Uint8Array, mediaType: string, caption: string, log: Trace): Promise<SendResult> {
+  const form = new FormData()
+  form.set("chat_id", String(to.chatId))
+  if (to.topicId > 0) form.set("message_thread_id", String(to.topicId))
+  if (caption) form.set("caption", caption)
+  form.set(field, new Blob([bytes], { type: mediaType }), `image.${EXT[mediaType] ?? "img"}`)
+  // the trace carries the image's shape, never its bytes
+  const params: Record<string, unknown> = { chat_id: to.chatId, [field]: { media_type: mediaType, bytes: bytes.byteLength } }
+  if (to.topicId > 0) params.message_thread_id = to.topicId
+  if (caption) params.caption = caption
+  const postForm: Post = async (url) => {
+    const res = await fetch(url, { method: "POST", body: form })
+    return { status: res.status, text: await res.text() }
+  }
+  return classify(method, cfg.token, cfg.server, params, postForm, undefined, log)
+}
 
 // send: one message, rich first (server-rendered markdown, a footer block),
 // plain on rejection — the caller's own fallback is the one retry that is

@@ -36,6 +36,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 - Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line).
 - Merging: same chat + topic + mergeKey, only into a not-yet-started tail, and only while there is a backlog.
 - `ctx.state.stream` carries the turn from onRequest to onResponse; a response with no open turn is skipped.
+- A tool result may carry images (anthropic image blocks — a Read of a screenshot). They ride the `tool_result` stream: `sendPhoto` multipart for JPEG/PNG up to 10 MB, `sendDocument` for anything else or on a 4xx refusal. The debug trace holds the image's shape (`{media_type, bytes}`), never its base64.
 
 ## Testing
 

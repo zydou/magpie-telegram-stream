@@ -21,6 +21,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **按 chat 串行发送，按 bot 分摊节奏**：Telegram 的限流是按 **bot 在每个 chat** 算的——同一超级群的所有话题共享这个 bot 在该 chat 的「约 1 条/秒」配额，但每个 token 各有独立配额。同一 chat 的消息按产出顺序排队发出，`minInterval` 是**每个 bot** 的间隔：一个 chat 用 N 个令牌时，实际每条间隔为 `minInterval / N`（默认 1000ms、2 个令牌 = 0.5s 一条）。所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
 - **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 32000 字 / 100 个代码块——rich message 的上限是 32768 字 / 500 block），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
+- **工具读取的图片也发**：`Read` 读到截图/图片、或 MCP 工具返回图片时，`tool_result` 里的 image block（base64）会以 `sendPhoto`（multipart 上传）发到同一话题，caption 是工具名；非 jpg/png、超过 10 MB、或被 Telegram 拒绝（尺寸/比例）时降级 `sendDocument`，原图不丢。重试请求按调用 id 去重，同一张图不会重复发；图片走同一条 chat lane，顺序、节奏、令牌轮转与文字消息一致；调试日志只记 `{media_type, bytes}`，**不记 base64**；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`src/request.mts` / `src/reply.mts` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
 - **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`（0 或 1 = 默认的 General 话题，发送时不传 thread），`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，发送时轮转取用（多个 bot 分摊限流）。每条消息记下是哪个令牌发的，✅ 原地编辑用同一个令牌——`editMessageText` 只能改自己发的消息。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；`chatId` 为 0 = 该 key 丢弃；
@@ -64,7 +65,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 
 - `keys` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；每项可只给 `chat` 或只给 `tokens`，缺的用默认；
 - footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
-- `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
+- `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重；携带的图片以 sendPhoto/sendDocument 发送）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
 - `subagentDetails` 是子代理自己的类型过滤（同样的取值，空 = 子代理什么都不发）。子代理的事件落在同一话题里、带 `[sub]` 前缀、独立成轮（它的结束不翻转主对话的 ⏳）；
 
 ## 代码结构

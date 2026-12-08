@@ -91,8 +91,13 @@ export interface BotConfig {
   debugFileMax?: number
 }
 
+// an image a tool returned (Claude Code's Read of a screenshot, an MCP tool's
+// picture): base64 as the API carried it, and its media type
+export interface ImagePart { mediaType: string; data: string }
+
 export interface Bot {
   send(cfg: BotConfig, to: Target, body: string, footer: string): Promise<SendResult>
+  photo(cfg: BotConfig, to: Target, image: ImagePart, caption: string): Promise<SendResult>
   edit(cfg: BotConfig, to: Target, messageId: number, body: string, footer: string): Promise<boolean>
 }
 

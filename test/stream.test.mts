@@ -393,6 +393,80 @@ test("tool_result streams the answer the next request carries, deduped", async (
   if (!results[0].includes("Bash") || !results[0].includes("the output")) throw new Error(`result body wrong: ${results[0]}`)
 })
 
+// the picture the user asked to test with: a real 1408×736 PNG
+const IMG = path.join(os.homedir(), "AI-Wave-Logo.min.png")
+const IMG_BYTES = fs.readFileSync(IMG)
+const IMG_B64 = IMG_BYTES.toString("base64")
+
+function imageRequest(b64 = IMG_B64, media = "image/png") {
+  return JSON.stringify({
+    model: "m",
+    tools: [{ name: "Read" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "look at this picture" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu1", name: "Read", input: { file_path: "AI-Wave-Logo.min.png" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: [{ type: "image", source: { type: "base64", media_type: media, data: b64 } }] }] },
+    ],
+  })
+}
+
+test("an image a tool read is sent as a photo — the real bytes, once", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], body: init.body })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c) // opens the turn
+  onRequest(imageRequest(), c)
+  onRequest(imageRequest(), c) // a retried request carries the same image again
+  await settled()
+  const photos = calls.filter((x) => x.method === "sendPhoto")
+  if (photos.length !== 1) throw new Error(`expected exactly one photo, got ${photos.length}: ${calls.map((x) => x.method)}`)
+  const form = photos[0].body
+  if (!(form instanceof FormData)) throw new Error("the photo was not multipart")
+  if (form.get("chat_id") !== "-10042" || form.get("message_thread_id") !== "3") throw new Error("wrong target")
+  const blob = form.get("photo")
+  if (!(blob instanceof Blob)) throw new Error("no photo field")
+  if (blob.size !== IMG_BYTES.length) throw new Error(`photo size ${blob.size} != ${IMG_BYTES.length}`)
+  const got = Buffer.from(await blob.arrayBuffer())
+  if (!got.equals(IMG_BYTES)) throw new Error("the photo bytes differ from the file")
+  if (!String(form.get("caption")).includes("Read")) throw new Error(`caption lost the tool name: ${form.get("caption")}`)
+})
+
+test("a photo Telegram refuses goes as a document instead", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push(m[1])
+    if (m[1] === "sendPhoto")
+      return new Response(JSON.stringify({ ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }), { status: 400, headers: { "content-type": "application/json" } })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c)
+  onRequest(imageRequest(), c)
+  await settled()
+  if (!calls.includes("sendPhoto")) throw new Error("no photo attempt")
+  if (!calls.includes("sendDocument")) throw new Error("no document fallback")
+})
+
+test("a format Telegram cannot show as a photo goes straight as a document", async () => {
+  const calls = []
+  globalThis.fetch = async (url) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push(m[1])
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c)
+  onRequest(imageRequest(Buffer.from("RIFF....WEBP").toString("base64"), "image/webp"), c)
+  await settled()
+  if (calls.includes("sendPhoto")) throw new Error("a webp should not go as a photo")
+  if (!calls.includes("sendDocument")) throw new Error("no document send")
+})
+
 test("error streams the reply's own failure text; a failed turn does not repeat it", async () => {
   const o2 = { ...o, details: ["error", "turn_done"] }
   const c = ctx({ options: o2 })

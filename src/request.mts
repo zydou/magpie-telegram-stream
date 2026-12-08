@@ -3,6 +3,7 @@
 // something, rather than a tool result going back), what tool results does
 // it carry, and is it one of the agent's own side calls that must not touch
 // the stream at all.
+import type { ImagePart } from "./types.mts"
 
 type Body = Record<string, any>
 const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object"
@@ -252,10 +253,11 @@ export function newestUserText(body: unknown): string {
 }
 
 // toolResults: the tool results this request carries — the answers to the
-// previous reply's tool calls — in each API's shape. {name, text} each; the
-// name comes from the matching call in the previous assistant message when
-// the shape doesn't carry it (anthropic names the call by id).
-export interface ToolResult { id: string; name: string; text: string }
+// previous reply's tool calls — in each API's shape. {name, text, images}
+// each; the name comes from the matching call in the previous assistant
+// message when the shape doesn't carry it (anthropic names the call by id).
+// Images are anthropic-shaped content blocks (a Read of a file), base64.
+export interface ToolResult { id: string; name: string; text: string; images: ImagePart[] }
 
 export function toolResults(body: unknown, protocol?: string): ToolResult[] {
   if (!isObj(body)) return []
@@ -269,7 +271,7 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
         const it = body.input[i]
         if (!isObj(it)) break
         if (!(typeof it.type === "string" && it.type.endsWith("_output") && it.output !== undefined)) break
-        out.push({ id: String(it.call_id ?? ""), name: String(it.name ?? callNameById(body.input, it.call_id) ?? ""), text: stringify(it.output) })
+        out.push({ id: String(it.call_id ?? ""), name: String(it.name ?? callNameById(body.input, it.call_id) ?? ""), text: stringify(it.output), images: [] })
       }
       return out.reverse().filter((r) => r.text.trim() !== "")
     }
@@ -277,18 +279,26 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
       const last = Array.isArray(body.contents) ? body.contents.at(-1) : undefined
       const parts = isObj(last) && Array.isArray(last.parts) ? last.parts : []
       for (const p of parts) if (isObj(p) && p.functionResponse)
-        out.push({ id: "", name: String(p.functionResponse.name ?? ""), text: stringify(p.functionResponse.response) })
+        out.push({ id: "", name: String(p.functionResponse.name ?? ""), text: stringify(p.functionResponse.response), images: [] })
       return out.filter((r) => r.text.trim() !== "")
     }
     case "anthropic": {
       const last = lastUser(body)
       const parts = isObj(last) && Array.isArray(last.content) ? last.content : []
       for (const p of parts) if (isObj(p) && p.type === "tool_result") {
-        const text = typeof p.content === "string" ? p.content : Array.isArray(p.content)
-          ? p.content.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n") : ""
-        out.push({ id: String(p.tool_use_id ?? ""), name: String(p.name ?? callNameById(prevAssistant(body), p.tool_use_id) ?? ""), text })
+        const blocks = Array.isArray(p.content) ? p.content : []
+        const text = typeof p.content === "string" ? p.content
+          : blocks.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n")
+        // a Read of an image answers with an image block, not text
+        const images: ImagePart[] = blocks.flatMap((c: unknown) => {
+          if (!isObj(c) || c.type !== "image" || !isObj(c.source)) return []
+          const src = c.source as Record<string, any>
+          if (src.type !== "base64" || typeof src.data !== "string" || typeof src.media_type !== "string") return []
+          return [{ mediaType: src.media_type, data: src.data }]
+        })
+        out.push({ id: String(p.tool_use_id ?? ""), name: String(p.name ?? callNameById(prevAssistant(body), p.tool_use_id) ?? ""), text, images })
       }
-      return out.filter((r) => r.text.trim() !== "")
+      return out.filter((r) => r.text.trim() !== "" || r.images.length > 0)
     }
     default: { // chat
       const msgs = Array.isArray(body.messages) ? body.messages : []
@@ -296,7 +306,7 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
       for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (!isObj(m) || m.role !== "tool") break
-        out.push({ id: String(m.tool_call_id ?? ""), name: String(m.name ?? m.tool_call_id ?? ""), text: typeof m.content === "string" ? m.content : stringify(m.content) })
+        out.push({ id: String(m.tool_call_id ?? ""), name: String(m.name ?? m.tool_call_id ?? ""), text: typeof m.content === "string" ? m.content : stringify(m.content), images: [] })
       }
       return out.reverse().filter((r) => r.text.trim() !== "")
     }

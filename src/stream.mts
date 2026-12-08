@@ -25,7 +25,7 @@ import { createSender } from "./sender.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
 import { split_text } from "./telegram.mts"
-import type { Bot, FooterTarget, HookContext, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
+import type { Bot, FooterTarget, HookContext, ImagePart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
 
 const RICH_CHARS = 32000
 const TITLE_CHARS = 30
@@ -114,6 +114,13 @@ export function createStream({ bot }: { bot: Bot }): Stream {
     return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, said, mergeKey)
   }
 
+  // deliverPhoto: an image a tool returned, on the same lane as its text
+  function deliverPhoto(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, image: ImagePart, caption: string): void {
+    if (!to) return
+    const said = target.sub ? `[sub] ${caption}` : caption
+    sender.photo(o, { key: ctx?.key, target, usage: {} }, to, emoji, image, said)
+  }
+
   function request(rawBody: unknown, ctx?: HookContext): undefined {
     try {
       const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody
@@ -187,7 +194,14 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             const key = r.id || `${r.name}\u0000${r.text}`
             if (turn.sent.has(key)) continue
             turn.sent.add(key)
-            deliver(o, ctx, to, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
+            if (r.text.trim())
+              deliver(o, ctx, to, target, "📤", `📤 **${r.name || "result"}**\n\`\`\`\n${r.text}\n\`\`\``, {}, "tool_result")
+            // a Read of an image answers with picture blocks, not text: one
+            // photo message each (the image itself, not a description)
+            r.images.forEach((img, i) => {
+              const cap = `📤 ${r.name || "image"}${r.images.length > 1 ? ` (${i + 1}/${r.images.length})` : ""}`
+              deliverPhoto(o, ctx, to, target, "📤", img, cap)
+            })
           }
         }
       }

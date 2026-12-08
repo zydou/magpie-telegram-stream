@@ -1,11 +1,11 @@
 // hooks.mts — the gateway entry magpie loads (package.json magpie.hooks).
 // It owns the one live stream; the hook functions are thin adapters, so the
 // host never sees a throw and the test helpers speak to the same instance.
-import { edit, send } from "./telegram.mts"
+import { edit, photo, send } from "./telegram.mts"
 import { createStream } from "./stream.mts"
 import type { HookContext } from "./types.mts"
 
-const stream = createStream({ bot: { send, edit } })
+const stream = createStream({ bot: { send, photo, edit } })
 
 export function onRequest(rawBody: unknown, ctx?: HookContext): undefined {
   return stream.request(rawBody, ctx)
