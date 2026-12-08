@@ -1001,3 +1001,83 @@ test("an edit refusal falls back to a fresh ✅ message", async () => {
   if (sends.length !== 2) throw new Error(`expected send + fallback send, got ${sends.length}`)
   if (!calls.some((x) => x.method === "editMessageText")) throw new Error("no edit attempted")
 })
+
+test("a refusal ends the turn: the ⏳ flips to ✅", async () => {
+  const calls = capture_calls()
+  const c = ctx({ options: { ...o, details: ["text"] } })
+  onRequest(req(), c)
+  onResponse(JSON.stringify({
+    type: "message", role: "assistant", stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber" },
+    content: [{ type: "text", text: "I can't help with that." }],
+    usage: { input_tokens: 1, output_tokens: 2 },
+  }), c)
+  await settled()
+  const edits = calls.filter((x) => x.method === "editMessageText")
+  if (edits.length !== 1) throw new Error(`expected the ⏳ flip, got ${edits.length}`)
+  if (!JSON.parse(String(edits[0].body)).rich_message.markdown.includes("✅")) throw new Error("no ✅ on the refusal")
+})
+
+test("a context-window stop is noted as truncated", async () => {
+  const c = ctx({ options: { ...o, details: ["text", "truncated"] } })
+  onRequest(req(), c)
+  onResponse(JSON.stringify({
+    type: "message", role: "assistant", stop_reason: "model_context_window_exceeded",
+    content: [{ type: "text", text: "cut" }], usage: {},
+  }), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? "")
+  if (!bodies.some((b) => b.includes("✂️"))) throw new Error("no truncation note")
+})
+
+test("a Chat refusal's text streams and the turn ends", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "chat", options: { ...o, details: ["text"] } })
+  onRequest(JSON.stringify({ model: "m", tools: [{ type: "function", function: { name: "Bash" } }], messages: [{ role: "user", content: "do something bad" }] }), c)
+  onResponse(JSON.stringify({
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: null, refusal: "I can't help with that." } }],
+    usage: { prompt_tokens: 1, completion_tokens: 2 },
+  }), c)
+  await settled()
+  const bodies = calls.filter((x) => x.method === "sendRichMessage").map((x) => JSON.parse(String(x.body)).rich_message.markdown)
+  if (!bodies.some((b) => b.includes("I can't help"))) throw new Error("the refusal was not streamed")
+  const edits = calls.filter((x) => x.method === "editMessageText")
+  if (edits.length !== 1) throw new Error(`expected the ⏳ flip, got ${edits.length}`)
+})
+
+test("a Responses refusal part streams as the model's words", async () => {
+  const c = ctx({ protocol: "responses", options: { ...o, details: ["text"] } })
+  onRequest(JSON.stringify({
+    model: "m",
+    tools: [{ type: "function", name: "Bash" }],
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "go" }] }],
+  }), c)
+  onResponse(JSON.stringify({
+    status: "completed",
+    output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "I can't help with that." }] }],
+    usage: { input_tokens: 1, output_tokens: 2 },
+  }), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? "")
+  if (!bodies.some((b) => b.includes("I can't help"))) throw new Error("the refusal was not streamed")
+})
+
+test("a ToolSearch result's tool_reference names the tool it loaded", async () => {
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "tool_use", id: "t1", name: "ToolSearch", input: {} }]), c)
+  await settled()
+  posted.length = 0
+  onRequest(JSON.stringify({
+    model: "m",
+    tools: [{ name: "ToolSearch" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "find a tool" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "ToolSearch", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "tool_reference", tool_name: "mcp__foo__bar" }] }] },
+    ],
+  }), c)
+  await settled()
+  const said = posted.map((p) => p.params.rich_message?.markdown ?? "").find((b) => b.startsWith("📤"))
+  if (!said || !said.includes("**ToolSearch**")) throw new Error(`the call's name is missing: ${said}`)
+  if (!said.includes("mcp__foo__bar")) throw new Error(`the loaded tool is missing: ${said}`)
+})

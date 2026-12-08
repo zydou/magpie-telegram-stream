@@ -87,7 +87,9 @@ export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
           const data = typeof i.result === "string" ? i.result.replace(/\s+/g, "") : ""
           if (data) put(out, { kind: "image", images: [{ mediaType: imageFormat(i.output_format) || sniffImage(data), data }] })
         } else if (i.type === "message" && Array.isArray(i.content)) {
-          put(out, { kind: "text", text: i.content.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n") })
+          // a refusal is the model's words too (output_text or refusal part)
+          put(out, { kind: "text", text: i.content.map((c: unknown) => isObj(c) && typeof c.text === "string" ? c.text
+            : isObj(c) && c.type === "refusal" && typeof c.refusal === "string" ? c.refusal : "").join("\n") })
         } else if (i.type === "reasoning") {
           put(out, { kind: "thinking", text: (Array.isArray(i.summary) ? i.summary : []).map((s: unknown) => isObj(s) && typeof s.text === "string" ? s.text : "").join("\n") })
         } else if (typeof i.type === "string" && i.type.endsWith("_call") && i.name) {
@@ -100,18 +102,24 @@ export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
       const choice = Array.isArray(reply.choices) ? reply.choices[0] : undefined
       const m = choice?.message
       if (!isObj(m)) return []
+      const refusals = new Set<string>()
       if (typeof m.content === "string" && m.content) {
         put(out, { kind: "text", text: m.content })
       } else if (Array.isArray(m.content)) {
         for (const p of m.content) {
           if (!isObj(p)) continue
           if (typeof p.text === "string") put(out, { kind: "text", text: p.text })
-          else if (p.type === "image_url") {
+          else if (p.type === "refusal" && typeof p.refusal === "string" && p.refusal) {
+            put(out, { kind: "text", text: p.refusal })
+            refusals.add(p.refusal)
+          } else if (p.type === "image_url") {
             const img = dataImage(isObj(p.image_url) ? p.image_url.url : undefined)
             if (img) put(out, { kind: "image", images: [img] })
           }
         }
       }
+      // the message names the refusal beside the content, or in place of it
+      if (typeof m.refusal === "string" && m.refusal && !refusals.has(m.refusal)) put(out, { kind: "text", text: m.refusal })
       // OpenRouter and AIHubMix put the pictures beside the content: an
       // images list of image_url parts, or multi_mod_content inline_data
       if (Array.isArray(m.images))
@@ -182,7 +190,9 @@ export function ending(reply: unknown, protocol?: string): Ending {
     }
     case "anthropic": {
       if (reply.type === "error") return { done: false, text: "" }
-      if (reply.stop_reason != null && !["end_turn", "stop_sequence"].includes(reply.stop_reason)) return { done: false, text: "" }
+      // a refusal is a terminal answer: Claude declined, it asks for nothing
+      // more (a tool call, a paused turn and a cut-off reply are not)
+      if (reply.stop_reason != null && !["end_turn", "stop_sequence", "refusal"].includes(reply.stop_reason)) return { done: false, text: "" }
       const parts = Array.isArray(reply.content) ? reply.content : []
       if (parts.some((p: unknown) => isObj(p) && (p.type === "tool_use" || p.type === "server_tool_use"))) return { done: false, text: "" }
       return { done: true, text: parts.filter((p: unknown) => isObj(p) && p.type === "text").map((p: Record<string, any>) => p.text).join("\n") }
@@ -211,7 +221,8 @@ export function ending(reply: unknown, protocol?: string): Ending {
 export function truncated(reply: unknown, protocol?: string): boolean {
   if (!isObj(reply)) return false
   switch (protocol) {
-    case "anthropic": return reply.stop_reason === "max_tokens"
+    // Anthropic's guide says a context-window stop is a truncated reply
+    case "anthropic": return reply.stop_reason === "max_tokens" || reply.stop_reason === "model_context_window_exceeded"
     case "chat": {
       const c = Array.isArray(reply.choices) ? reply.choices[0] : undefined
       return c?.finish_reason === "length"

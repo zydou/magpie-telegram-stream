@@ -307,8 +307,13 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
       const parts = isObj(last) && Array.isArray(last.content) ? last.content : []
       for (const p of parts) if (isObj(p) && p.type === "tool_result") {
         const blocks = Array.isArray(p.content) ? p.content : []
-        const text = typeof p.content === "string" ? p.content
+        const own = typeof p.content === "string" ? p.content
           : blocks.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n")
+        // ToolSearch loads a deferred tool by naming it in a tool_reference
+        // block: the result's content carries no text of its own
+        const refs = blocks.filter((c: unknown) => isObj(c) && c.type === "tool_reference" && typeof c.tool_name === "string")
+          .map((c: Record<string, any>) => `Tool ${c.tool_name} is loaded and can be called now.`)
+        const text = [own, ...refs].filter((s: string) => s.trim() !== "").join("\n")
         // a Read of an image answers with an image block, not text
         const images: ImagePart[] = blocks.flatMap((c: unknown) => {
           if (!isObj(c) || c.type !== "image" || !isObj(c.source)) return []
