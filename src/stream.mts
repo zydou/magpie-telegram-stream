@@ -258,7 +258,10 @@ export function createStream({ bot }: { bot: Bot }): Stream {
         title,
         // the model the client asked for; gemini names it in the URL, not the
         // body, so the reply's modelVersion is the only source there
-        model: String(ctx?.model || reply?.model || reply?.modelVersion || ""),
+        // what the reply says it served comes first — the upstream's own
+        // name for it (an upstream that names none leaves magpie filling
+        // in the request's); the request's model is the fallback
+        model: String(reply?.model || reply?.modelVersion || ctx?.model || ""),
         folder: shortFolder(ctx?.cwd ?? ""),
         sub: isSub,
       }

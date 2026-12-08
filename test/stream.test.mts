@@ -1029,6 +1029,34 @@ test("a context-window stop is noted as truncated", async () => {
   if (!bodies.some((b) => b.includes("✂️"))) throw new Error("no truncation note")
 })
 
+test("the footer's model is the reply's own, the request's only when it names none", async () => {
+  const replyWith = (model) => JSON.stringify({
+    ...(model ? { model } : {}),
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "hello" } }],
+    usage: {},
+  })
+  const ask = (c) => onRequest(JSON.stringify({
+    model: "requested",
+    tools: [{ type: "function", function: { name: "Bash" } }],
+    messages: [{ role: "user", content: "hi" }],
+  }), c)
+  const opts = { ...o, details: ["text"], footerFormat: "{status}{key_name} {model}" }
+  const c = ctx({ protocol: "chat", model: "requested", options: opts })
+  ask(c)
+  onResponse(replyWith("served-2026"), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? "")
+  if (!bodies.some((b) => b.includes("served-2026"))) throw new Error("the reply's model is missing")
+  if (bodies.some((b) => b.includes("requested"))) throw new Error("the request's model was preferred")
+  posted.length = 0
+  const c2 = ctx({ protocol: "chat", model: "requested", options: opts })
+  ask(c2)
+  onResponse(replyWith(""), c2)
+  await settled()
+  const bodies2 = posted.map((p) => p.params.rich_message?.markdown ?? "")
+  if (!bodies2.some((b) => b.includes("requested"))) throw new Error("the request's model fallback is missing")
+})
+
 test("a Chat refusal's text streams and the turn ends", async () => {
   const calls = capture_calls()
   const c = ctx({ protocol: "chat", options: { ...o, details: ["text"] } })

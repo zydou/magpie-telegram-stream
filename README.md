@@ -65,7 +65,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```
 
 - `keys` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；每项可只给 `chat` 或只给 `tokens`，缺的用默认；
-- footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（客户端请求的 model 名；gemini 的 model 在 URL 里，用回复的 `modelVersion` 兜底）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
+- footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（优先用回复里报告的 `model` / `modelVersion`——即上游自报的模型名；回复没报时才用客户端请求的 model 名）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
 - `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳，回复里内嵌的图片 🖼️ 也归它管）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重；携带的图片内嵌在同一条 rich message）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
 - `subagentDetails` 是子代理自己的类型过滤（同样的取值，空 = 子代理什么都不发）。子代理的事件落在同一话题里、带 `[sub]` 前缀、独立成轮（它的结束不翻转主对话的 ⏳）；
 
