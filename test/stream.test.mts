@@ -21,9 +21,9 @@ const fake_post = async (url, params) => {
   posted.push({ url, params })
   return { status: 200, text: JSON.stringify({ ok: true, result: { message_id: 1 } }) }
 }
-// telegram.mjs's classify takes a post fn; inject through the module under
+// src/telegram.mts's classify takes a post fn; inject through the module under
 // test by swapping send? The hooks call send(o, topic, body, footer) from
-// telegram.mjs. For hook-level tests we fake at the classify level: monkey-
+// test. For hook-level tests we fake at the classify level: monkey-
 // patch globalThis fetch instead — the one transport seam the module uses.
 const real_fetch = globalThis.fetch
 function use_fake_fetch() {
