@@ -1117,6 +1117,14 @@ test("tool result sub-options default to all and keep only known kinds", () => {
   if (got({}) !== JSON.stringify(all)) throw new Error(`missing field: ${got({})}`)
   if (got({ toolResultDetails: ["image", "nope", "image"] }) !== JSON.stringify(["image"])) throw new Error(`unknown kinds kept: ${got({ toolResultDetails: ["image", "nope", "image"] })}`)
   if (got({ toolResultDetails: [] }) !== "[]") throw new Error("an empty list must stay empty")
+  // a subagent's kinds are their own list, normalized the same way
+  const gotSub = (o) => JSON.stringify(normalize(o).subagentToolResultDetails)
+  if (gotSub({}) !== JSON.stringify(all)) throw new Error(`missing subagent field: ${gotSub({})}`)
+  if (gotSub({ subagentToolResultDetails: ["bash", "nope", "bash"] }) !== JSON.stringify(["bash"])) throw new Error(`subagent unknown kinds kept: ${gotSub({ subagentToolResultDetails: ["bash", "nope", "bash"] })}`)
+  if (gotSub({ subagentToolResultDetails: [] }) !== "[]") throw new Error("an empty subagent list must stay empty")
+  // the two lists never fall back to each other
+  if (got({ toolResultDetails: ["read"], subagentToolResultDetails: ["bash"] }) !== JSON.stringify(["read"])) throw new Error("the main list took the subagent's kinds")
+  if (gotSub({ toolResultDetails: ["read"], subagentToolResultDetails: ["bash"] }) !== JSON.stringify(["bash"])) throw new Error("the subagent list took the main kinds")
 })
 
 test("tool result kinds follow each agent's tool names", () => {
@@ -1180,4 +1188,47 @@ test("tool result sub-options choose the kinds streamed", async () => {
   if (!has(s, "glob out") || has(s, "mcp out")) throw new Error(`others: ${s}`)
   s = await sent([])
   if (s !== "") throw new Error(`empty kinds sent something: ${s}`)
+})
+
+test("a subagent's tool results use their own kinds, independent of the main list", async () => {
+  const img = Buffer.from("tiny-png").toString("base64")
+  const body = JSON.stringify({
+    model: "m",
+    tools: [{ name: "x" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [
+        { type: "tool_use", id: "r1", name: "Read", input: {} },
+        { type: "tool_use", id: "r2", name: "Read", input: {} },
+        { type: "tool_use", id: "b1", name: "Bash", input: {} },
+      ] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "r1", content: "file words" },
+        { type: "tool_result", tool_use_id: "r2", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: img } }] },
+        { type: "tool_result", tool_use_id: "b1", content: "ls out" },
+      ] },
+    ],
+  })
+  const sent = async (over) => {
+    reset()
+    const calls = capture_calls()
+    onRequest(body, ctx(over))
+    await settled()
+    return calls.map((x) => {
+      if (x.body instanceof FormData) return JSON.parse(String(x.body.get("rich_message"))).markdown ?? ""
+      const p = JSON.parse(String(x.body))
+      return p.rich_message?.markdown ?? p.text ?? ""
+    }).filter((x) => x.includes("📤")).join("\n")
+  }
+  const opts = { ...o, details: ["tool_result"], toolResultDetails: ["read"], subagentDetails: ["tool_result"], subagentToolResultDetails: ["bash"] }
+  // the subagent keeps bash only, though the main list says read
+  let s = await sent({ kind: "subagent", options: opts })
+  if (!s.includes("[sub] 📤 **Bash**") || !s.includes("ls out")) throw new Error(`subagent kinds: ${s}`)
+  if (s.includes("file words")) throw new Error(`the main list leaked into the subagent: ${s}`)
+  // the main agent keeps read only, though the subagent list says bash
+  s = await sent({ options: opts })
+  if (!s.includes("file words") || !s.includes("tg://photo") || s.includes("ls out")) throw new Error(`main kinds: ${s}`)
+  // the subagent's list may hold only pictures
+  s = await sent({ kind: "subagent", options: { ...o, details: [], subagentDetails: ["tool_result"], subagentToolResultDetails: ["image"] } })
+  if (!s.includes("tg://photo") || s.includes("file words") || s.includes("ls out")) throw new Error(`subagent image kinds: ${s}`)
 })

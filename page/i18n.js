@@ -31,11 +31,11 @@
     "Tool results": { zh: "工具结果", "zh-TW": "工具結果", ja: "ツール結果", de: "Werkzeugergebnisse" },
     "Images": { zh: "图片", "zh-TW": "圖片", ja: "画像", de: "Bilder" },
     "Other tools": { zh: "其他工具", "zh-TW": "其他工具", ja: "その他のツール", de: "Andere Werkzeuge" },
-    "Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it. Subagents' tool results follow the same kinds.": {
-      zh: "只推送勾选的类别。「图片」指任何携带图片的工具结果，不限于某个工具；子代理的工具结果也按同样的类别过滤。",
-      "zh-TW": "只推播勾選的類別。「圖片」指任何攜帶圖片的工具結果，不限於某個工具；子代理的工具結果也依相同類別過濾。",
-      ja: "チェックした種類だけを送信します。「画像」は、どのツールが作ったかにかかわらず、画像を含むツール結果すべてを指します。サブエージェントのツール結果も同じ種類で絞り込みます。",
-      de: "Nur die ausgewählten Arten werden gesendet. „Bilder“ meint jedes Werkzeugergebnis mit Bildern, unabhängig vom Werkzeug. Werkzeugergebnisse von Subagenten folgen denselben Arten.",
+    "Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it.": {
+      zh: "只推送勾选的类别。「图片」指任何携带图片的工具结果，不限于某个工具。",
+      "zh-TW": "只推播勾選的類別。「圖片」指任何攜帶圖片的工具結果，不限於某個工具。",
+      ja: "チェックした種類だけを送信します。「画像」は、どのツールが作ったかにかかわらず、画像を含むツール結果すべてを指します。",
+      de: "Nur die ausgewählten Arten werden gesendet. „Bilder“ meint jedes Werkzeugergebnis mit Bildern, unabhängig vom Werkzeug.",
     },
     "Errors": { zh: "错误信息", "zh-TW": "錯誤訊息", ja: "エラー", de: "Fehler" },
     "Truncation": { zh: "截断提示", "zh-TW": "截斷提示", ja: "打ち切りの通知", de: "Kürzungshinweis" },

@@ -47,6 +47,8 @@ export interface Options {
   // read, bash, image, mcp, others (an image result also matches image)
   toolResultDetails: string[]
   subagentDetails: string[]
+  // the same of a subagent's own stream
+  subagentToolResultDetails: string[]
   minInterval: number
   globalInterval: number
   footerFormat: string

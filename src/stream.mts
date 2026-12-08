@@ -213,10 +213,12 @@ export function createStream({ bot }: { bot: Bot }): Stream {
           }
         }
         if (want.includes("tool_result")) {
+          // a subagent's tool results have their own kinds
+          const kinds = isSub ? o.subagentToolResultDetails : o.toolResultDetails
           for (const r of toolResults(body, ctx?.protocol)) {
             // the sub-options choose the kinds streamed: the tool's name
             // names one, and a result carrying pictures also matches "image"
-            if (!o.toolResultDetails.includes(toolKind(r.name)) && !(r.images.length > 0 && o.toolResultDetails.includes("image"))) continue
+            if (!kinds.includes(toolKind(r.name)) && !(r.images.length > 0 && kinds.includes("image"))) continue
             // the call's id names one run; the same call repeated in a retried
             // request is the same result, while two calls with equal output
             // (two `ls`) are two results

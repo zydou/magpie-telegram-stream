@@ -17,8 +17,10 @@ export const defaults: Options = {
   // the kinds of tool results streamed while "tool_result" is on: by the
   // tool's name, plus "image" for any result carrying pictures
   toolResultDetails: ["read", "bash", "image", "mcp", "others"],
-  // a subagent's own stream: its own type filter, and off when empty
+  // a subagent's own stream: its own type filter, off when empty, and its
+  // own tool-result kinds
   subagentDetails: [],
+  subagentToolResultDetails: ["read", "bash", "image", "mcp", "others"],
   minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
   globalInterval: 33, // ms across all chats, ~30/s (0 = off)
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
@@ -38,14 +40,18 @@ const ms = (v: unknown, fallback: number): number => {
 // pictures matches it
 const TOOL_KINDS = ["read", "bash", "image", "mcp", "others"]
 
+// kindsOf: a tool-result kind list as the code uses it — the known kinds
+// only, no duplicates; a missing list means all of them (older configs)
+const kindsOf = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.map(String).filter((k) => TOOL_KINDS.includes(k)))] : TOOL_KINDS.slice()
+
 export function normalize(raw: unknown): Options {
   const r = obj(raw)
   const o = { ...defaults, ...r } as Options
   o.details = Array.isArray(o.details) ? o.details.map(String) : []
-  o.toolResultDetails = Array.isArray(o.toolResultDetails)
-    ? [...new Set(o.toolResultDetails.map(String).filter((k) => TOOL_KINDS.includes(k)))]
-    : defaults.toolResultDetails.slice()
+  o.toolResultDetails = kindsOf(o.toolResultDetails)
   o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
+  o.subagentToolResultDetails = kindsOf(o.subagentToolResultDetails)
   o.tokens = strings(o.tokens)
   o.chat = o.chat && typeof o.chat === "object" && !Array.isArray(o.chat) ? o.chat : { chatId: 0, topicId: 0 }
   o.keys = o.keys && typeof o.keys === "object" && !Array.isArray(o.keys) ? o.keys as Record<string, KeyOverride> : {}
