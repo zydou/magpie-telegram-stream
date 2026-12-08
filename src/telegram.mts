@@ -150,9 +150,12 @@ export async function photo(cfg: BotConfig, to: Target, image: ImagePart, captio
   const cap = [...caption].slice(0, 1024).join("")
   if (PHOTOABLE.includes(media) && bytes.byteLength <= PHOTO_MAX) {
     const r = await sendFile(cfg, to, "sendPhoto", "photo", bytes, media, cap, log)
-    // only an API-level refusal falls through to the document copy; transport
-    // trouble and 5xx are classify's own business
-    if (r.ok || r.status === undefined || r.status < 400 || r.status >= 500) return r
+    // only a refusal about the picture itself falls through to the document
+    // copy; a chat-level 4xx (TOPIC_CLOSED, chat not found, blocked) would
+    // fail the same way, and transport trouble is classify's own business
+    const pictureRefused = r.status !== undefined && r.status >= 400 && r.status < 500 &&
+      (r.status === 413 || /photo|dimension|aspect|media|image|file/i.test(r.error ?? ""))
+    if (r.ok || !pictureRefused) return r
   }
   return sendFile(cfg, to, "sendDocument", "document", bytes, media, cap, log)
 }

@@ -1,6 +1,6 @@
 {
   "name": "magpie-telegram-stream",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Stream every agent turn behind your magpie gateway into Telegram, live: one rich message per event (thinking, text, tool calls), configurable targets (user, channel, or forum topic), bot-token pools with per-chat pacing, in-place ✅ edits, and footers with token usage",
   "type": "module",
   "files": [

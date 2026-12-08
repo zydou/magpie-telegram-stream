@@ -452,6 +452,21 @@ test("a photo Telegram refuses goes as a document instead", async () => {
   if (!calls.includes("sendDocument")) throw new Error("no document fallback")
 })
 
+test("a chat-level refusal is not retried as a document", async () => {
+  const calls = []
+  globalThis.fetch = async (url) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push(m[1])
+    return new Response(JSON.stringify({ ok: false, description: "Bad Request: TOPIC_CLOSED" }), { status: 400, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c)
+  onRequest(imageRequest(), c)
+  await settled()
+  if (!calls.includes("sendPhoto")) throw new Error("no photo attempt")
+  if (calls.includes("sendDocument")) throw new Error("a closed topic was retried as a document")
+})
+
 test("a format Telegram cannot show as a photo goes straight as a document", async () => {
   const calls = []
   globalThis.fetch = async (url) => {
