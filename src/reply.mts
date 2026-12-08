@@ -7,6 +7,7 @@
 // Responses' image_generation_call items. They are blocks of their own,
 // like text — stream.mts sends each run as one rich message with the
 // pictures embedded.
+import { dataImage, sniffImage } from "./media.mts"
 import type { ImagePart } from "./types.mts"
 
 type Body = Record<string, any>
@@ -27,20 +28,6 @@ function put(out: ReplyBlock[], b: ReplyBlock | null): void {
   out.push(b)
 }
 
-// dataImage reads an image a reply carries inline: a base64 data: URL is the
-// only form that embeds without a fetch, and the only one taken.
-function dataImage(url: unknown): ImagePart | null {
-  if (typeof url !== "string" || !url.startsWith("data:")) return null
-  const comma = url.indexOf(",")
-  if (comma < 0) return null
-  const meta = url.slice(5, comma)
-  if (!meta.includes("base64")) return null
-  const mediaType = meta.split(";")[0] ?? ""
-  if (!mediaType.startsWith("image/")) return null
-  const data = url.slice(comma + 1).replace(/\s+/g, "")
-  return data ? { mediaType, data } : null
-}
-
 // imageFormat: an image_generation_call's output_format as a media type
 function imageFormat(f: unknown): string {
   switch (typeof f === "string" ? f.toLowerCase() : "") {
@@ -50,17 +37,6 @@ function imageFormat(f: unknown): string {
     case "gif": return "image/gif"
     default: return ""
   }
-}
-
-// sniff names an image by its base64 head, for one whose reply doesn't say
-// (image_generation_call usually has no output_format)
-function sniff(data: string): string {
-  const head = data.slice(0, 12)
-  if (head.startsWith("iVBORw0KGgo")) return "image/png"
-  if (head.startsWith("/9j/")) return "image/jpeg"
-  if (head.startsWith("R0lGOD")) return "image/gif"
-  if (head.startsWith("UklGR")) return "image/webp"
-  return "image/png"
 }
 
 // blocks: the reply's content blocks, in the reply's own API shape (the same
@@ -96,7 +72,7 @@ export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
           if (p.thought === true) continue
           const data = typeof inl.data === "string" ? inl.data.replace(/\s+/g, "") : ""
           if (!data) continue
-          put(out, { kind: "image", images: [{ mediaType: String(inl.mimeType ?? inl.mime_type ?? "") || sniff(data), data }] })
+          put(out, { kind: "image", images: [{ mediaType: String(inl.mimeType ?? inl.mime_type ?? "") || sniffImage(data), data }] })
         } else if (typeof p.text === "string") {
           put(out, p.thought === true ? { kind: "thinking", text: p.text } : { kind: "text", text: p.text })
         }
@@ -109,7 +85,7 @@ export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
         if (!isObj(i)) continue
         if (i.type === "image_generation_call") {
           const data = typeof i.result === "string" ? i.result.replace(/\s+/g, "") : ""
-          if (data) put(out, { kind: "image", images: [{ mediaType: imageFormat(i.output_format) || sniff(data), data }] })
+          if (data) put(out, { kind: "image", images: [{ mediaType: imageFormat(i.output_format) || sniffImage(data), data }] })
         } else if (i.type === "message" && Array.isArray(i.content)) {
           put(out, { kind: "text", text: i.content.filter((c: unknown) => isObj(c) && typeof c.text === "string").map((c: Record<string, any>) => c.text).join("\n") })
         } else if (i.type === "reasoning") {
@@ -149,7 +125,7 @@ export function blocks(reply: unknown, protocol?: string): ReplyBlock[] {
           const inl = isObj(p) && (isObj(p.inline_data) ? p.inline_data : isObj(p.inlineData) ? p.inlineData : null)
           if (!inl || typeof inl.data !== "string") continue
           const data = inl.data.replace(/\s+/g, "")
-          if (data) put(out, { kind: "image", images: [{ mediaType: String(inl.mime_type ?? inl.mimeType ?? "") || sniff(data), data }] })
+          if (data) put(out, { kind: "image", images: [{ mediaType: String(inl.mime_type ?? inl.mimeType ?? "") || sniffImage(data), data }] })
         }
       if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) if (isObj(c) && c.function)
         put(out, { kind: "tool_use", name: String(c.function.name ?? ""), input: safeJson(c.function.arguments) })
@@ -164,13 +140,21 @@ const safeJson = (v: unknown): unknown => {
   return {}
 }
 
-// usageOf: the reply's token counts, in each API's shape.
+// usageOf: the reply's token counts, in each API's shape. Gemini carries
+// them in usageMetadata, the others in usage.
 export function usageOf(reply: unknown, protocol?: string): Record<string, number | undefined> {
-  const u = isObj(reply) && isObj(reply.usage) ? reply.usage as Record<string, any> : {}
-  if (protocol === "anthropic" || protocol === "responses") return u
+  if (!isObj(reply)) return {}
   if (protocol === "gemini") {
-    return { input_tokens: u.promptTokenCount, output_tokens: u.candidatesTokenCount, thoughtsTokenCount: u.thoughtsTokenCount }
+    const u = isObj(reply.usageMetadata) ? reply.usageMetadata as Record<string, any> : {}
+    return {
+      input_tokens: u.promptTokenCount,
+      output_tokens: u.candidatesTokenCount,
+      cache_read_input_tokens: u.cachedContentTokenCount,
+      thoughtsTokenCount: u.thoughtsTokenCount,
+    }
   }
+  const u = isObj(reply.usage) ? reply.usage as Record<string, any> : {}
+  if (protocol === "anthropic" || protocol === "responses") return u
   // chat: prompt_tokens / completion_tokens, details may hold the cache
   const d = isObj(u.prompt_tokens_details) ? u.prompt_tokens_details : {}
   return { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens, cache_read_input_tokens: d.cached_tokens }

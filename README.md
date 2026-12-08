@@ -21,7 +21,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **按 chat 串行发送，按 bot 分摊节奏**：Telegram 的限流是按 **bot 在每个 chat** 算的——同一超级群的所有话题共享这个 bot 在该 chat 的「约 1 条/秒」配额，但每个 token 各有独立配额。同一 chat 的消息按产出顺序排队发出，`minInterval` 是**每个 bot** 的间隔：一个 chat 用 N 个令牌时，实际每条间隔为 `minInterval / N`（默认 1000ms、2 个令牌 = 0.5s 一条）。所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
 - **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 32000 字 / 100 个代码块——rich message 的上限是 32768 字 / 500 block），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超长自动在换行处分条；
-- **工具读取的图片内嵌在 rich message 里**：`Read` 读到截图/图片、或 MCP 工具返回图片时，`tool_result` 里的 image block（base64）作为 rich message 的**媒体附件**内嵌——正文用 `tg://photo?id=…` / `tg://document?id=…` 引用，`rich_message.media` 里以 `attach://` 随消息 multipart 上传，一条消息可带多张图（rich message 上限 50 个媒体附件）；jpg/png 以 photo 渲染，其他格式以 document 渲染。积压合并时多张图会一起折进同一条消息；重试请求按调用 id 去重，同一张图不会重复发；调试日志只记 `{id, kind, media_type, bytes}`，**不记 base64**；
+- **工具读取的图片内嵌在 rich message 里**：`Read` 读到截图/图片、或 MCP 工具返回图片时，工具结果里的图片（Anthropic 的 image block、Responses output 列表的 `input_image`、Gemini `functionResponse.parts` 的 `inlineData`，均为 base64）作为 rich message 的**媒体附件**内嵌——正文用 `tg://photo?id=…` / `tg://document?id=…` 引用，`rich_message.media` 里以 `attach://` 随消息 multipart 上传，一条消息可带多张图（rich message 上限 50 个媒体附件）；jpg/png 以 photo 渲染，其他格式以 document 渲染。积压合并时多张图会一起折进同一条消息；重试请求按调用 id 去重，同一张图不会重复发；调试日志只记 `{id, kind, media_type, bytes}`，**不记 base64**；
 - **回复里内嵌的图片也会发**：图像模型把图片直接放在回复里时——Gemini 的 `inlineData` parts、Chat 的 `image_url` / `images` / `multi_mod_content`（data: URL）、Responses 的 `image_generation_call`——每段连续的图片作为一条 `🖼️` 消息发送，同样用 `tg://photo` / `tg://document` + `attach://` 内嵌（连续多张合在一条里，上限 50）；受 `text` 这个 details 控制，页脚照常带用量。这类消息**不参与 ✅ 原地编辑**（编辑不重传图片）；超过 Telegram 上传限制的图会降级：photo 上限 10 MB（超了转 document），document 上限 50 MB（超了跳过）。只内嵌 base64；指向 http(s) 的图片链接不下载、不发送；`thought` 图片（模型的思考产物）不发；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`src/request.mts` / `src/reply.mts` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
@@ -82,6 +82,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 | `src/telegram.mts` | Bot API 客户端：重试、429、rich→plain、超长分条 |
 | `src/request.mts`  | 请求侧协议解析（chat / responses / anthropic / gemini） |
 | `src/reply.mts`    | 回复侧解析：内容块（含内嵌图片）、usage、轮次结束判定、截断与错误 |
+| `src/media.mts`    | 内嵌图片读取：data: URL、base64 类型嗅探（请求侧与回复侧共用） |
 | `src/options.mts`  | 设置的默认值与归一化 |
 | `src/targets.mts`  | 发送目标与令牌池的选择（默认 / 按 key 覆盖） |
 | `src/footer.mts`   | 页脚渲染 |

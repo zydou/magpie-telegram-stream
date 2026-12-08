@@ -500,6 +500,8 @@ test("pictures a Gemini reply carries ride one rich message, the real bytes", as
   // the text went on its own, and the ✅ flip re-sent no picture
   const texts = calls.filter((x) => x.method === "sendRichMessage" && !(x.body instanceof FormData))
   if (!texts.some((x) => JSON.parse(String(x.body)).rich_message.markdown.includes("here it is"))) throw new Error("no text message")
+  // usageMetadata's counts reach the footer
+  if (!texts.some((x) => JSON.parse(String(x.body)).rich_message.markdown.includes("⬆️10"))) throw new Error("usage missing from the footer")
   const edits = calls.filter((x) => x.method === "editMessageText")
   if (edits.length !== 1 || String(edits[0].body).includes("tg://")) throw new Error("the flip carried the picture")
 })
@@ -549,6 +551,97 @@ test("a Responses image_generation_call is embedded, its format sniffed, the tur
   const edits = calls.filter((x) => x.method === "editMessageText")
   if (edits.length !== 1) throw new Error(`expected the ⏳ flip, got ${edits.length}`)
   if (!JSON.parse(String(edits[0].body)).rich_message.markdown.includes("✅")) throw new Error("no ✅ on the flip")
+})
+
+test("a Chat tool result continues the turn: no re-open, deduped, named", async () => {
+  const c = ctx({ protocol: "chat", options: { ...o, details: ["tool_result"] } })
+  const chat = (messages) => JSON.stringify({ model: "m", tools: [{ type: "function", function: { name: "Bash" } }], messages })
+  onRequest(chat([{ role: "user", content: "run it" }]), c)
+  onResponse(JSON.stringify({
+    choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null,
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "Bash", arguments: "{\"cmd\":\"ls\"}" } }] } }],
+  }), c)
+  await settled()
+  posted.length = 0
+  const cont = chat([
+    { role: "user", content: "run it" },
+    { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "Bash", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "file1" }, { type: "text", text: "file2" }] },
+  ])
+  onRequest(cont, c)
+  onRequest(cont, c) // a retried request carries the same result again
+  await settled()
+  const results = posted.map((p) => p.params.rich_message?.markdown ?? "").filter((b) => b.startsWith("📤"))
+  if (results.length !== 1) throw new Error(`expected one result message, got ${results.length}`)
+  if (!results[0].includes("**Bash**")) throw new Error(`the call's name is missing: ${results[0]}`)
+  if (!results[0].includes("file1") || !results[0].includes("file2")) throw new Error(`the output is missing: ${results[0]}`)
+})
+
+test("a Responses tool result names its call from the function_call item", async () => {
+  const c = ctx({ protocol: "responses", options: { ...o, details: ["tool_result"] } })
+  const body = (input) => JSON.stringify({ model: "m", tools: [{ type: "function", name: "Bash" }], input })
+  onRequest(body([{ type: "message", role: "user", content: [{ type: "input_text", text: "run" }] }]), c)
+  onResponse(JSON.stringify({ status: "completed", output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "Bash", arguments: "{}" }] }), c)
+  await settled()
+  posted.length = 0
+  onRequest(body([
+    { type: "message", role: "user", content: [{ type: "input_text", text: "run" }] },
+    { type: "function_call", id: "fc_1", call_id: "call_1", name: "Bash", arguments: "{}" },
+    { type: "function_call_output", call_id: "call_1", output: "total 0" },
+  ]), c)
+  await settled()
+  const said = posted.map((p) => p.params.rich_message?.markdown ?? "").find((b) => b.startsWith("📤"))
+  if (!said || !said.includes("**Bash**")) throw new Error(`the call's name is missing: ${said}`)
+  if (!said.includes("total 0")) throw new Error(`the output is missing: ${said}`)
+})
+
+test("a Responses tool result's content list carries text and a picture", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "responses", options: { ...o, details: ["tool_result"] } })
+  const body = (input) => JSON.stringify({ model: "m", tools: [{ type: "function", name: "Read" }], input })
+  onRequest(body([{ type: "message", role: "user", content: [{ type: "input_text", text: "look" }] }]), c)
+  onResponse(JSON.stringify({ status: "completed", output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "Read", arguments: "{}" }] }), c)
+  await settled()
+  onRequest(body([
+    { type: "message", role: "user", content: [{ type: "input_text", text: "look" }] },
+    { type: "function_call", id: "fc_1", call_id: "call_1", name: "Read", arguments: "{}" },
+    { type: "function_call_output", call_id: "call_1", output: [
+      { type: "input_text", text: "screenshot taken" },
+      { type: "input_image", image_url: `data:image/png;base64,${IMG_B64}` },
+    ] },
+  ]), c)
+  await settled()
+  const form = calls.filter((x) => x.body instanceof FormData).at(-1)?.body
+  if (!(form instanceof FormData)) throw new Error("no picture message")
+  const rich = JSON.parse(String(form.get("rich_message")))
+  if (!rich.markdown.includes("screenshot taken") || !rich.markdown.includes("tg://photo?id=")) throw new Error(`bad body: ${rich.markdown}`)
+  const blob = form.get(rich.media[0].id)
+  if (!Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
+})
+
+test("a Gemini functionResponse's own part carries the picture a tool read", async () => {
+  const calls = capture_calls()
+  const c = ctx({ protocol: "gemini", options: { ...o, details: ["tool_result"] } })
+  onRequest(geminiRequest(), c)
+  onResponse(geminiReply([{ functionCall: { id: "c1", name: "Read", args: {} } }]), c)
+  await settled()
+  onRequest(JSON.stringify({
+    model: "gemini-3-pro",
+    tools: [{ functionDeclarations: [{ name: "Read" }] }],
+    contents: [
+      { role: "user", parts: [{ text: "look" }] },
+      { role: "model", parts: [{ functionCall: { id: "c1", name: "Read", args: {} } }] },
+      { role: "user", parts: [{ functionResponse: { id: "c1", name: "Read", response: { output: "read one file" }, parts: [{ inlineData: { mimeType: "image/png", data: IMG_B64 } }] } }] },
+    ],
+  }), c)
+  await settled()
+  const form = calls.filter((x) => x.body instanceof FormData).at(-1)?.body
+  if (!(form instanceof FormData)) throw new Error("no picture message")
+  const rich = JSON.parse(String(form.get("rich_message")))
+  if (!rich.markdown.includes("read one file")) throw new Error(`the output is missing: ${rich.markdown}`)
+  if (!rich.markdown.includes("tg://photo?id=")) throw new Error(`no embed link: ${rich.markdown}`)
+  const blob = form.get(rich.media[0].id)
+  if (!Buffer.from(await blob.arrayBuffer()).equals(IMG_BYTES)) throw new Error("the attached bytes differ from the file")
 })
 
 test("error streams the reply's own failure text; a failed turn does not repeat it", async () => {

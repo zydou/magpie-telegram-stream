@@ -19,6 +19,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
     telegram.mts Bot API client: retries, 429, rich→plain, splitting
     request.mts  request-side protocol reading (chat/responses/anthropic/gemini)
     reply.mts    reply-side reading: blocks (images too), usage, ending, truncation
+    media.mts    inline image reading: data: URLs, base64 sniffing
     options.mts  defaults + normalization
     targets.mts  default/per-key target and token-pool selection
     footer.mts   footer rendering
@@ -32,11 +33,12 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 - Pacing: `minInterval` is per bot per chat. The lane starts a job every `minInterval / pool`; each bot still sends at most once per `minInterval`.
 - Token rotation is per key per chat. The ⏳ send records the token that sent it (`SentMessage.token`); the ✅ edit MUST reuse that token — `editMessageText` only edits a bot's own messages.
 - `topicId` 0 or 1 = the forum's General topic: `message_thread_id` must be omitted (an explicit 1 is rejected with "message thread not found"). `targets.mts` normalizes 1 → 0.
+- Request reading follows each API's actual shapes: a Chat tool result is a message of role `tool`, so a request ending with one continues a turn — never judge by "a user message exists". A Responses tool result names its call via the matching `function_call` / `custom_tool_call` item (the output's own `name` is optional), and its `output` may be a content list (text, `input_image`) rather than a string. A Gemini `functionResponse` carries its pictures in its own `parts[].inlineData`, and its words in `response` (`{output}` / `{error}` / JSON).
 - Rich first (`sendRichMessage`), plain on rejection; that fallback is the only safe retry (Telegram may have taken the rich one). Never retry after a 200 without `result`, nor after an API-level 4xx.
 - Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line).
 - Merging: same chat + topic + mergeKey, only into a not-yet-started tail, and only while there is a backlog.
 - `ctx.state.stream` carries the turn from onRequest to onResponse; a response with no open turn is skipped.
-- A tool result may carry images (anthropic image blocks — a Read of a screenshot). They embed in the tool result's own rich message: the body links them as `tg://photo?id=…` (or `tg://document?id=…`), the `rich_message.media` array names the `attach://` part, and sendRichMessage goes multipart. JPEG/PNG render as photo, everything else as document; one message carries up to 50 media. Merging folds media too, so ids must be unique across results — they come from one stream counter. Never call sendPhoto for these, and never log their base64 (the trace holds `{id, kind, media_type, bytes}`).
+- A tool result may carry images: Anthropic image blocks, a Responses output list's `input_image` parts, a Gemini `functionResponse`'s `parts` (`inlineData`). They embed in the tool result's own rich message: the body links them as `tg://photo?id=…` (or `tg://document?id=…`), the `rich_message.media` array names the `attach://` part, and sendRichMessage goes multipart. JPEG/PNG render as photo, everything else as document; one message carries up to 50 media. Merging folds media too, so ids must be unique across results — they come from one stream counter. Never call sendPhoto for these, and never log their base64 (the trace holds `{id, kind, media_type, bytes}`).
 - A reply may carry images of its own: Gemini `inlineData` parts, Chat `image_url` content parts and `images` / `multi_mod_content` (data: URLs only), Responses `image_generation_call.result`. `reply.mts` makes them blocks of kind `image` (consecutive ones folded), the `text` detail gates them, and `stream.mts` sends each run as its own `🖼️` rich message with media. They are never edited by the ✅ flip (the flip re-uploads nothing). Photo > 10 MB goes as document, > 50 MB is skipped; remote http(s) image URLs are not fetched; `thought` images are skipped. A Responses `image_generation_call` is not a client-run tool call — `ending()` must not hold the turn for it.
 
 ## Testing

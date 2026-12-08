@@ -3,6 +3,7 @@
 // something, rather than a tool result going back), what tool results does
 // it carry, and is it one of the agent's own side calls that must not touch
 // the stream at all.
+import { dataImage, sniffImage } from "./media.mts"
 import type { ImagePart } from "./types.mts"
 
 type Body = Record<string, any>
@@ -13,7 +14,13 @@ const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v =
 // neither open nor close a turn.
 export function hasTools(body: unknown, protocol?: string): boolean {
   if (!isObj(body)) return false
-  if (protocol === "gemini") return Array.isArray(body.tools) && body.tools.some((t: unknown) => isObj(t) && Object.keys(t).length > 0)
+  if (protocol === "gemini") {
+    // tools: [{functionDeclarations: [...]}, {googleSearch: {}}]: a tool
+    // object counts by what it holds, not by having any key at all — an
+    // empty functionDeclarations is no tool
+    const filled = (v: unknown): boolean => Array.isArray(v) ? v.length > 0 : v != null
+    return Array.isArray(body.tools) && body.tools.some((t: unknown) => isObj(t) && Object.values(t).some(filled))
+  }
   return Array.isArray(body.tools) && body.tools.length > 0
 }
 
@@ -46,7 +53,12 @@ export function opensTurn(body: unknown, protocol?: string): boolean {
       return Array.isArray(last.parts) && !last.parts.some((p: unknown) => isObj(p) && p.functionResponse)
     }
     default: { // chat
-      const last = lastUser(body)
+      // the newest message, not the newest user message: a tool's answer is
+      // a message of role "tool", so a request ending with one continues a
+      // turn instead of opening one (the newest user message would always
+      // be found and always say "user")
+      const msgs = Array.isArray(body.messages) ? body.messages : []
+      const last = [...msgs].reverse().find((m: unknown) => isObj(m) && m.role !== "system" && m.role !== "developer")
       return isObj(last) && last.role === "user"
     }
   }
@@ -270,17 +282,25 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
       for (let i = body.input.length - 1; i >= 0; i--) {
         const it = body.input[i]
         if (!isObj(it)) break
-        if (!(typeof it.type === "string" && it.type.endsWith("_output") && it.output !== undefined)) break
-        out.push({ id: String(it.call_id ?? ""), name: String(it.name ?? callNameById(body.input, it.call_id) ?? ""), text: stringify(it.output), images: [] })
+        // an output item's words: `output` for a call's answer, `result`
+        // for a program's; a tool_search_output holds tools, not words
+        const raw = it.output !== undefined ? it.output : it.result
+        if (!(typeof it.type === "string" && it.type.endsWith("_output") && raw !== undefined)) break
+        const said = toolOutput(raw)
+        out.push({ id: String(it.call_id ?? ""), name: String(it.name || callNameInInput(body.input, it.call_id)), text: said.text, images: said.images })
       }
-      return out.reverse().filter((r) => r.text.trim() !== "")
+      return out.reverse().filter((r) => r.text.trim() !== "" || r.images.length > 0)
     }
     case "gemini": {
       const last = Array.isArray(body.contents) ? body.contents.at(-1) : undefined
       const parts = isObj(last) && Array.isArray(last.parts) ? last.parts : []
-      for (const p of parts) if (isObj(p) && p.functionResponse)
-        out.push({ id: "", name: String(p.functionResponse.name ?? ""), text: stringify(p.functionResponse.response), images: [] })
-      return out.filter((r) => r.text.trim() !== "")
+      for (const p of parts) {
+        if (!isObj(p) || !isObj(p.functionResponse)) continue
+        const fr = p.functionResponse
+        const said = geminiToolOutput(fr.response, fr.parts)
+        out.push({ id: String(fr.id ?? ""), name: String(fr.name ?? ""), text: said.text, images: said.images })
+      }
+      return out.filter((r) => r.text.trim() !== "" || r.images.length > 0)
     }
     case "anthropic": {
       const last = lastUser(body)
@@ -306,11 +326,96 @@ export function toolResults(body: unknown, protocol?: string): ToolResult[] {
       for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (!isObj(m) || m.role !== "tool") break
-        out.push({ id: String(m.tool_call_id ?? ""), name: String(m.name ?? m.tool_call_id ?? ""), text: typeof m.content === "string" ? m.content : stringify(m.content), images: [] })
+        const id = String(m.tool_call_id ?? "")
+        const said = toolOutput(m.content)
+        out.push({ id, name: String(m.name || chatCallName(msgs, id)), text: said.text, images: said.images })
       }
-      return out.reverse().filter((r) => r.text.trim() !== "")
+      return out.reverse().filter((r) => r.text.trim() !== "" || r.images.length > 0)
     }
   }
+}
+
+// toolOutput: a tool result's output, a string or a list of content parts
+// (a Responses output list, a Chat tool message's parts some clients send):
+// its words and its pictures. An image is a base64 data: URL, or a block
+// with a base64 source; one named only by a file id or a remote URL has
+// nothing to carry and is left out.
+function toolOutput(raw: unknown): { text: string; images: ImagePart[] } {
+  if (typeof raw === "string") return { text: raw, images: [] }
+  if (!Array.isArray(raw)) return { text: stringify(raw), images: [] }
+  const texts: string[] = []
+  const images: ImagePart[] = []
+  for (const p of raw) {
+    if (!isObj(p)) continue
+    if (typeof p.text === "string" && (p.type == null || p.type === "text" || p.type === "input_text" || p.type === "output_text")) texts.push(p.text)
+    else if (p.type === "input_image") {
+      const img = dataImage(p.image_url)
+      if (img) images.push(img)
+    } else if (p.type === "image_url") {
+      const img = dataImage(isObj(p.image_url) ? p.image_url.url : p.image_url)
+      if (img) images.push(img)
+    } else if (p.type === "image" && isObj(p.source) && p.source.type === "base64" && typeof p.source.data === "string") {
+      const data = p.source.data.replace(/\s+/g, "")
+      if (data) images.push({ mediaType: String(p.source.media_type ?? p.source.mediaType ?? "") || sniffImage(data), data })
+    }
+  }
+  return { text: texts.join("\n"), images }
+}
+
+// callNameInInput: the name of the call an output item answers, from the
+// call item itself — a function_call_output's name is optional, and Codex
+// usually leaves it out
+function callNameInInput(input: unknown[], id: unknown): string {
+  if (id == null || id === "") return ""
+  for (const it of input) {
+    if (!isObj(it) || typeof it.type !== "string" || !it.type.endsWith("_call")) continue
+    if (String(it.call_id ?? it.id ?? "") !== String(id)) continue
+    const name = typeof it.name === "string" ? it.name : ""
+    if (!name) continue
+    return typeof it.namespace === "string" && it.namespace ? `${it.namespace}__${name}` : name
+  }
+  return ""
+}
+
+// chatCallName: the function name a tool message answers, from the
+// assistant message's tool_calls — a tool message names only the call id
+function chatCallName(msgs: unknown[], id: string): string {
+  if (!id) return ""
+  for (const m of msgs) {
+    if (!isObj(m) || m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue
+    for (const c of m.tool_calls) {
+      if (!isObj(c) || String(c.id ?? "") !== id || !isObj(c.function)) continue
+      if (typeof c.function.name === "string") return c.function.name
+    }
+  }
+  return ""
+}
+
+// geminiToolOutput: a functionResponse's words and pictures. Gemini CLI
+// wraps what the tool said in {output} or {error}; anything else is the
+// response object as JSON. The response's own parts may carry what a tool
+// read (Gemini 3's multimodal function responses): inlineData pictures and
+// text.
+function geminiToolOutput(response: unknown, parts: unknown): { text: string; images: ImagePart[] } {
+  let text = ""
+  if (isObj(response)) {
+    const keys = Object.keys(response)
+    if (keys.length === 1 && keys[0] === "error") text = stringify(response.error)
+    else if (keys.length === 1 && keys[0] === "output") text = stringify(response.output)
+    else text = stringify(response)
+  } else text = stringify(response)
+  const images: ImagePart[] = []
+  for (const p of Array.isArray(parts) ? parts : []) {
+    if (!isObj(p)) continue
+    const inl = isObj(p.inlineData) ? p.inlineData : isObj(p.inline_data) ? p.inline_data : null
+    if (inl && typeof inl.data === "string") {
+      const data = inl.data.replace(/\s+/g, "")
+      if (data) images.push({ mediaType: String(inl.mimeType ?? inl.mime_type ?? "") || sniffImage(data), data })
+    } else if (typeof p.text === "string" && p.thought !== true && p.text.trim()) {
+      text = text ? `${text}\n\n${p.text}` : p.text
+    }
+  }
+  return { text, images }
 }
 
 const stringify = (v: unknown): string => typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v)
