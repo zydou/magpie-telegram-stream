@@ -1,0 +1,50 @@
+# CLAUDE.md
+
+magpie-telegram-stream — a magpie gateway plugin that streams every agent turn behind the gateway into Telegram, live. Public repo: zydou/magpie-telegram-stream. User-facing docs live in README.md (Chinese); keep it in sync with behavior changes.
+
+## Commands
+
+- `bun run test` — the whole gate: `bun test && tsc --noEmit`.
+- `bun test test/queue.test.mts` — one file.
+- Release: bump `package.json` version → commit → `git tag vX.Y.Z` → `git push && git push --tags`.
+
+## Architecture
+
+magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript directly — no build step; `tsc --noEmit` type-checks `src/` only (tests are behavior specs, not type-checked).
+
+    hooks.mts    entry; one createStream() instance
+    stream.mts   turn state: open/close, titles, prompt/tool_result, the ✅ flip
+    sender.mts   send layer: queue lifecycle, token rotation, footer
+    queue.mts    per-chat FIFO, per-bot pacing, backlog merging
+    telegram.mts Bot API client: retries, 429, rich→plain, splitting
+    request.mts  request-side protocol reading (chat/responses/anthropic/gemini)
+    reply.mts    reply-side reading: blocks, usage, ending, truncation
+    options.mts  defaults + normalization
+    targets.mts  default/per-key target and token-pool selection
+    footer.mts   footer rendering
+    debug.mts    JSONL packet capture
+    types.mts    shared types
+
+## Invariants
+
+- A hook never throws and never blocks the request path: `request()` and `response()` catch everything, log it, and answer undefined.
+- One FIFO per chat (`chatId`), never per topic: Telegram's flood control is per bot per chat. Ordering within a chat is strict — a 429-held message is never overtaken.
+- Pacing: `minInterval` is per bot per chat. The lane starts a job every `minInterval / pool`; each bot still sends at most once per `minInterval`.
+- Token rotation is per key per chat. The ⏳ send records the token that sent it (`SentMessage.token`); the ✅ edit MUST reuse that token — `editMessageText` only edits a bot's own messages.
+- `topicId` 0 or 1 = the forum's General topic: `message_thread_id` must be omitted (an explicit 1 is rejected with "message thread not found"). `targets.mts` normalizes 1 → 0.
+- Rich first (`sendRichMessage`), plain on rejection; that fallback is the only safe retry (Telegram may have taken the rich one). Never retry after a 200 without `result`, nor after an API-level 4xx.
+- Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line).
+- Merging: same chat + topic + mergeKey, only into a not-yet-started tail, and only while there is a backlog.
+- `ctx.state.stream` carries the turn from onRequest to onResponse; a response with no open turn is skipped.
+
+## Testing
+
+- Tests fake the network by patching `globalThis.fetch` (the default transport reads it at call time); `reset()` / `settled()` from `src/hooks.mts` between and after cases.
+- Queue tests use real timers with tiny gaps; assert spacing bounds loosely (a few ms of slack) or they flake.
+
+## Conventions
+
+- Conventional Commits; every commit ends with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
+- `docs:` commits must end the subject with `[skip ci]`; the rumdl pre-commit hook may rewrite README tables — re-add and re-commit.
+- `page/` is plain JS with no build; a new UI string needs zh / zh-TW / ja / de entries in `page/i18n.js`.
+- Settings options are normalized once in `options.mts`; the rest of the code may assume every field has a value and the right type.
