@@ -284,6 +284,10 @@ export function createStream({ bot }: { bot: Bot }): Stream {
           if (!want.includes(kind)) continue
           if (b.kind === "tool_use") {
             if (!b.name) continue
+            // the sub-options choose the kinds of calls streamed, by the
+            // tool's name — a subagent's list is its own
+            const callKinds = isSub ? o.subagentToolUseDetails : o.toolUseDetails
+            if (!callKinds.includes(toolKind(b.name))) continue
             const args = JSON.stringify(b.input, null, 2) || "{}"
             deliver(o, ctx, to, target, "🔧", `🔧 **${b.name}**\n\`\`\`json\n${args}\n\`\`\``, usage, "tool_use")
           } else if (b.kind === "image") {

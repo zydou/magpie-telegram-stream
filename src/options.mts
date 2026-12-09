@@ -14,13 +14,16 @@ export const defaults: Options = {
   // per-key overrides: { "<key name>": { chat: { chatId, topicId }, tokens: [] } }
   keys: {},
   details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
-  // the kinds of tool results streamed while "tool_result" is on: by the
-  // tool's name, plus "image" for any result carrying pictures
-  toolResultDetails: ["read", "bash", "image", "mcp", "others"],
+  // the kinds of tool calls and results streamed while "tool_use" /
+  // "tool_result" is on: by the tool's name, plus "image" for any result
+  // carrying pictures
+  toolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
+  toolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
   // a subagent's own stream: its own type filter, off when empty, and its
-  // own tool-result kinds
+  // own tool-call and tool-result kinds
   subagentDetails: [],
-  subagentToolResultDetails: ["read", "bash", "image", "mcp", "others"],
+  subagentToolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
+  subagentToolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
   minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
   globalInterval: 33, // ms across all chats, ~30/s (0 = off)
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
@@ -35,23 +38,26 @@ const ms = (v: unknown, fallback: number): number => {
   return Number.isFinite(n) && n >= 0 ? n : fallback
 }
 
-// TOOL_KINDS are the tool-result sub-options, each a kind of tool result a
-// stream may keep; "image" is not a tool's name — any result carrying
-// pictures matches it
-const TOOL_KINDS = ["read", "bash", "image", "mcp", "others"]
+// TOOL_KINDS are the tool-call and tool-result sub-options, each a family of
+// tool names; "image" is not a tool's name — any result carrying pictures
+// matches it, so calls have no such kind
+export const TOOL_KINDS = ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"]
+export const CALL_KINDS = TOOL_KINDS.filter((k) => k !== "image")
 
-// kindsOf: a tool-result kind list as the code uses it — the known kinds
-// only, no duplicates; a missing list means all of them (older configs)
-const kindsOf = (v: unknown): string[] =>
-  Array.isArray(v) ? [...new Set(v.map(String).filter((k) => TOOL_KINDS.includes(k)))] : TOOL_KINDS.slice()
+// kindsOf: a kind list as the code uses it — the allowed kinds only, no
+// duplicates; a missing list means all of them (older configs)
+const kindsOf = (v: unknown, allowed: readonly string[]): string[] =>
+  Array.isArray(v) ? [...new Set(v.map(String).filter((k) => allowed.includes(k)))] : allowed.slice()
 
 export function normalize(raw: unknown): Options {
   const r = obj(raw)
   const o = { ...defaults, ...r } as Options
   o.details = Array.isArray(o.details) ? o.details.map(String) : []
-  o.toolResultDetails = kindsOf(o.toolResultDetails)
+  o.toolUseDetails = kindsOf(o.toolUseDetails, CALL_KINDS)
+  o.toolResultDetails = kindsOf(o.toolResultDetails, TOOL_KINDS)
   o.subagentDetails = Array.isArray(o.subagentDetails) ? o.subagentDetails.map(String) : []
-  o.subagentToolResultDetails = kindsOf(o.subagentToolResultDetails)
+  o.subagentToolUseDetails = kindsOf(o.subagentToolUseDetails, CALL_KINDS)
+  o.subagentToolResultDetails = kindsOf(o.subagentToolResultDetails, TOOL_KINDS)
   o.tokens = strings(o.tokens)
   o.chat = o.chat && typeof o.chat === "object" && !Array.isArray(o.chat) ? o.chat : { chatId: 0, topicId: 0 }
   o.keys = o.keys && typeof o.keys === "object" && !Array.isArray(o.keys) ? o.keys as Record<string, KeyOverride> : {}

@@ -57,9 +57,11 @@ magpie plugin add /path/to/magpie-telegram-stream
     "4090": { "chat": { "chatId": -1001234567890, "topicId": 3 }, "tokens": ["789:XYZ…"] }
   },
   "details": ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
-  "toolResultDetails": ["read", "bash", "image", "mcp", "others"],  // 「工具结果」子选项
+  "toolUseDetails": ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],  // 「工具调用」子选项
+  "toolResultDetails": ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],  // 「工具结果」子选项
   "subagentDetails": [],
-  "subagentToolResultDetails": ["read", "bash", "image", "mcp", "others"],  // 子代理「工具结果」子选项
+  "subagentToolUseDetails": ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],  // 子代理「工具调用」子选项
+  "subagentToolResultDetails": ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],  // 子代理「工具结果」子选项
   "minInterval": 1000,
   "globalInterval": 33,
   "footerFormat": "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}"
@@ -67,11 +69,33 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```
 
 - `keys` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；每项可只给 `chat` 或只给 `tokens`，缺的用默认；
+
 - footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（优先用回复里报告的 `model` / `modelVersion`——即上游自报的模型名；回复没报时才用客户端请求的 model 名）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
+
 - `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳，回复里内嵌的图片 🖼️ 也归它管）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重；携带的图片内嵌在同一条 rich message）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
-- `toolResultDetails` 是「工具结果」的子选项：只有其中的类别会推送。按**工具名**归类：`read`（Read / read_file / view_image 等各 agent 的读文件工具）、`bash`（Bash / shell / run_shell_command 等）、`mcp`（`mcp__server__tool` 或 `extension__tool`）、`others`（其余工具）；`image` 不看工具名，**任何携带图片的工具结果都匹配它**。所以只想看读到的图片、不想被文本结果刷屏时：总开关「工具结果」打开，子选项只勾「图片」；全不勾 = 工具结果一条都不发；
+
+- `toolUseDetails` / `toolResultDetails` 是「工具调用」/「工具结果」的子选项：总开关打开时，只有其中的类别会推送。两者都按**工具名**归入同一组类别（调用与结果同名，一一对应）：
+
+  | kind         | 归入的工具名（示例） |
+  | ------------ | -------------------- |
+  | `read`       | Read、read_file、read_many_files、view_file、view_image |
+  | `bash`       | Bash、BashOutput、shell、run_shell_command、run_terminal_cmd、execute_command、exec_command、local_shell、terminal |
+  | `edit`       | Edit、MultiEdit、NotebookEdit、apply_patch、replace、str_replace_editor |
+  | `write`      | Write、write_file、create_file、save_file |
+  | `glob`       | Glob、list_files、list_dir、list_directory、ls |
+  | `grep`       | Grep、grep_search、search_file_content、search_files、codebase_search |
+  | `web`        | WebFetch、WebSearch、google_web_search、fetch、fetch_url |
+  | `agent`      | Agent、Task、Workflow、SendMessage（起/停/续子代理的工具） |
+  | `skill`      | Skill                |
+  | `toolsearch` | ToolSearch、search_tools |
+  | `mcp`        | `mcp__server__tool`、`extension__tool`（优先于其他归类：MCP 的 read 仍算 `mcp`） |
+  | `others`     | 其余工具（TodoWrite 等） |
+
+  `image` 只属于结果侧，不看工具名——**任何携带图片的工具结果都匹配它**（调用没有图片）。所以只想看读到的图片、不想被文本结果刷屏时：总开关「工具结果」打开，子选项只勾「图片」；全不勾 = 工具结果一条都不发；
+
 - `subagentDetails` 是子代理自己的类型过滤（同样的取值，空 = 子代理什么都不发）。子代理的事件落在同一话题里、带 `[sub]` 前缀、独立成轮（它的结束不翻转主对话的 ⏳）；
-- `subagentToolResultDetails` 是子代理「工具结果」的子选项，与主代理的 `toolResultDetails` **各自独立**：子代理的 `subagentDetails` 里有 `tool_result` 时，只有这里勾选的类别会随子代理的事件推送（归类规则相同）；缺省（没配过）= 全部类别；
+
+- `subagentToolUseDetails` / `subagentToolResultDetails` 是子代理「工具调用」/「工具结果」的子选项，与主代理的 `toolUseDetails` / `toolResultDetails` **各自独立**：子代理的 `subagentDetails` 里有对应总开关时，只有这里勾选的类别会随子代理的事件推送（归类规则相同）；缺省（没配过）= 全部类别；
 
 ## 代码结构
 

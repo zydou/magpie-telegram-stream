@@ -11,8 +11,13 @@
   var DEFAULTS = {
     enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org",
     chat: { chatId: 0, topicId: 0 }, tokens: [], keys: {},
-    details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"], toolResultDetails: ["read", "bash", "image", "mcp", "others"],
-    subagentDetails: [], subagentToolResultDetails: ["read", "bash", "image", "mcp", "others"], minInterval: 1000, globalInterval: 33,
+    details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
+    toolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
+    toolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
+    subagentDetails: [],
+    subagentToolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
+    subagentToolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
+    minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -27,19 +32,29 @@
     ["truncated", "Truncation"],
     ["turn_done", "Done note"],
   ]
-  // the tool-result sub-options: "image" is not a tool's name — it matches
-  // any result carrying pictures, whichever tool made it
+  // the tool-call and tool-result sub-options, each a family of tool names:
+  // "image" is not a name — it matches any result carrying pictures,
+  // whichever tool made it, so calls have no such kind
   var TOOL_KINDS = [
     ["read", "Read"],
     ["bash", "Bash"],
-    ["image", "Images"],
+    ["edit", "Edit"],
+    ["write", "Write"],
+    ["glob", "Glob"],
+    ["grep", "Grep"],
+    ["web", "Web"],
+    ["agent", "Agent"],
+    ["skill", "Skill"],
+    ["toolsearch", "ToolSearch"],
     ["mcp", "MCP"],
+    ["image", "Images"],
     ["others", "Other tools"],
   ]
+  var CALL_KINDS = TOOL_KINDS.filter(function (k) { return k[0] !== "image" })
   // normKinds: a kind list as the page shows it — the known kinds only; a
   // missing list means all of them (older configs)
-  function normKinds(v) {
-    var all = TOOL_KINDS.map(function (k) { return k[0] })
+  function normKinds(v, list) {
+    var all = list.map(function (k) { return k[0] })
     if (!Array.isArray(v)) return all
     return all.filter(function (k) { return v.map(String).indexOf(k) >= 0 })
   }
@@ -65,9 +80,11 @@
     r.tokens = Array.isArray(r.tokens) ? r.tokens.map(String).map(function (x) { return x.trim() }).filter(Boolean) : []
     r.keys = normKeys(r.keys)
     r.details = Array.isArray(r.details) ? r.details.map(String) : []
-    r.toolResultDetails = normKinds(o && o.toolResultDetails)
+    r.toolUseDetails = normKinds(o && o.toolUseDetails, CALL_KINDS)
+    r.toolResultDetails = normKinds(o && o.toolResultDetails, TOOL_KINDS)
     r.subagentDetails = Array.isArray(r.subagentDetails) ? r.subagentDetails.map(String) : []
-    r.subagentToolResultDetails = normKinds(o && o.subagentToolResultDetails)
+    r.subagentToolUseDetails = normKinds(o && o.subagentToolUseDetails, CALL_KINDS)
+    r.subagentToolResultDetails = normKinds(o && o.subagentToolResultDetails, TOOL_KINDS)
     r.minInterval = Number(r.minInterval) >= 0 ? Number(r.minInterval) : 1000
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
     return r
@@ -150,17 +167,19 @@
     return row
   }
 
-  // tool results are a group: the master switch, then the kinds to stream
-  // beneath it. The kinds stay editable while the master is off, dimmed.
-  function toolResultRows(detailsKey, kindsKey) {
+  // tool calls and results are groups: the master switch, then the kinds to
+  // stream beneath it. The kinds stay editable while the master is off,
+  // dimmed.
+  function kindRows(detailsKey, detail, kindsKey, label, kinds, hint) {
     var wrap = el("div")
     var sub = el("div", "subgroup")
-    var mark = function () { sub.classList.toggle("off", !draft[detailsKey].includes("tool_result")) }
-    wrap.appendChild(checkRow("Tool results", draft[detailsKey].includes("tool_result"), function (v) {
-      draft[detailsKey] = v ? draft[detailsKey].concat("tool_result") : draft[detailsKey].filter(function (x) { return x !== "tool_result" })
+    var on = function () { return draft[detailsKey].includes(detail) }
+    var mark = function () { sub.classList.toggle("off", !on()) }
+    wrap.appendChild(checkRow(label, on(), function (v) {
+      draft[detailsKey] = v ? draft[detailsKey].concat(detail) : draft[detailsKey].filter(function (x) { return x !== detail })
       mark(); change()
     }))
-    TOOL_KINDS.forEach(function (k) {
+    kinds.forEach(function (k) {
       var row = el("div", "row sub")
       row.append(el("span", "name", t(k[1])), toggle(draft[kindsKey].includes(k[0]), t(k[1]), function (v) {
         draft[kindsKey] = v
@@ -172,7 +191,7 @@
     })
     mark()
     wrap.appendChild(sub)
-    wrap.appendChild(el("div", "row hint", t("Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it.")))
+    wrap.appendChild(el("div", "row hint", t(hint)))
     return wrap
   }
 
@@ -372,7 +391,8 @@
     st.appendChild(sh)
     var sbox = el("div", "box")
     DETAILS.forEach(function (d) {
-      if (d[0] === "tool_result") { sbox.appendChild(toolResultRows("details", "toolResultDetails")); return }
+      if (d[0] === "tool_use") { sbox.appendChild(kindRows("details", "tool_use", "toolUseDetails", "Tool calls", CALL_KINDS, "Only the checked kinds are streamed.")); return }
+      if (d[0] === "tool_result") { sbox.appendChild(kindRows("details", "tool_result", "toolResultDetails", "Tool results", TOOL_KINDS, "Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it.")); return }
       sbox.appendChild(checkRow(d[1], draft.details.includes(d[0]), function (v) {
         draft.details = v ? draft.details.concat(d[0]) : draft.details.filter(function (x) { return x !== d[0] })
         change()
@@ -388,7 +408,8 @@
     var ssbox = el("div", "box")
     ssbox.appendChild(el("div", "row hint", t("A subagent's events share the conversation's topic and carry a [sub] tag. All off = subagents send nothing.")))
     DETAILS.forEach(function (d) {
-      if (d[0] === "tool_result") { ssbox.appendChild(toolResultRows("subagentDetails", "subagentToolResultDetails")); return }
+      if (d[0] === "tool_use") { ssbox.appendChild(kindRows("subagentDetails", "tool_use", "subagentToolUseDetails", "Tool calls", CALL_KINDS, "Only the checked kinds are streamed.")); return }
+      if (d[0] === "tool_result") { ssbox.appendChild(kindRows("subagentDetails", "tool_result", "subagentToolResultDetails", "Tool results", TOOL_KINDS, "Only the checked kinds are streamed. \"Images\" means any tool result carrying pictures, whichever tool made it.")); return }
       ssbox.appendChild(checkRow(d[1], draft.subagentDetails.includes(d[0]), function (v) {
         draft.subagentDetails = v ? draft.subagentDetails.concat(d[0]) : draft.subagentDetails.filter(function (x) { return x !== d[0] })
         change()

@@ -271,20 +271,37 @@ export function newestUserText(body: unknown): string {
 // Images are anthropic-shaped content blocks (a Read of a file), base64.
 export interface ToolResult { id: string; name: string; text: string; images: ImagePart[] }
 
-export type ToolResultKind = "read" | "bash" | "image" | "mcp" | "others"
+export type ToolKind = "read" | "bash" | "edit" | "write" | "glob" | "grep" | "web" | "agent" | "skill" | "toolsearch" | "mcp" | "image" | "others"
 
-// toolKind: the sub-option a tool result belongs to, by its tool's name. MCP
-// tools are named mcp__server__tool (Claude Code) or extension__tool (Goose's
-// extensions are MCP servers); Read and the shell tools each agent has its
-// own name for. Anything else is "others"; "image" is not a name — stream.mts
-// matches it on the result's pictures instead.
-export function toolKind(name: unknown): ToolResultKind {
+// toolKind: the sub-option a tool call or result belongs to, by its tool's
+// name — each agent names its tools its own way, so each kind holds a family
+// of names. MCP tools are named mcp__server__tool (Claude Code) or
+// extension__tool (Goose's extensions are MCP servers); an MCP Read is an
+// MCP tool, not a Read, so MCP comes first. Anything else is "others";
+// "image" is not a name — stream.mts matches it on the result's pictures
+// instead.
+export function toolKind(name: unknown): ToolKind {
   const n = String(name ?? "").trim().toLowerCase()
   if (n.startsWith("mcp") || n.includes("__")) return "mcp"
   if (n === "read" || n.startsWith("read") || n === "view_file" || n === "view_image") return "read"
   if (n === "bash" || n.startsWith("bash") || n === "shell" || n.startsWith("shell") ||
-      n === "run_shell_command" || n === "execute_command" || n === "exec_command" ||
-      n === "local_shell" || n === "terminal") return "bash"
+      n === "run_shell_command" || n === "run_terminal_cmd" || n === "run_command" ||
+      n === "execute_command" || n === "exec_command" || n === "local_shell" || n === "terminal") return "bash"
+  if (n === "edit" || n.startsWith("edit") || n === "multi_edit" || n === "multiedit" ||
+      n.startsWith("str_replace") || n === "replace" || n.startsWith("replace_") ||
+      n === "apply_patch" || n === "patch" || n === "notebookedit" || n === "notebook_edit") return "edit"
+  if (n === "write" || n.startsWith("write") || n === "create_file" || n === "create_new_file" || n === "save_file") return "write"
+  if (n === "glob" || n.startsWith("glob") || n === "list_files" || n === "list_dir" || n === "list_directory" || n === "ls") return "glob"
+  if (n === "grep" || n.startsWith("grep") || n === "ripgrep" || n === "rg" ||
+      n === "search_file_content" || n === "search_files" || n === "search_content" ||
+      n === "search_codebase" || n === "codebase_search") return "grep"
+  if (n === "webfetch" || n === "web_fetch" || n === "websearch" || n === "web_search" ||
+      n === "google_web_search" || n === "fetch" || n === "fetch_url" || n === "browse" ||
+      n.startsWith("browser")) return "web"
+  if (n === "agent" || n.startsWith("agent") || n === "task" || n.startsWith("task") ||
+      n === "workflow" || n === "sendmessage" || n === "send_message" || n === "spawn_agent") return "agent"
+  if (n === "skill" || n.startsWith("skill_")) return "skill"
+  if (n === "toolsearch" || n === "tool_search" || n === "search_tools") return "toolsearch"
   return "others"
 }
 

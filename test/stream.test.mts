@@ -1111,28 +1111,47 @@ test("a ToolSearch result's tool_reference names the tool it loaded", async () =
   if (!said.includes("mcp__foo__bar")) throw new Error(`the loaded tool is missing: ${said}`)
 })
 
-test("tool result sub-options default to all and keep only known kinds", () => {
-  const all = ["read", "bash", "image", "mcp", "others"]
+test("tool sub-options default to all and keep only known kinds", () => {
+  const all = ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"]
+  const callAll = all.filter((k) => k !== "image")
   const got = (o) => JSON.stringify(normalize(o).toolResultDetails)
   if (got({}) !== JSON.stringify(all)) throw new Error(`missing field: ${got({})}`)
   if (got({ toolResultDetails: ["image", "nope", "image"] }) !== JSON.stringify(["image"])) throw new Error(`unknown kinds kept: ${got({ toolResultDetails: ["image", "nope", "image"] })}`)
   if (got({ toolResultDetails: [] }) !== "[]") throw new Error("an empty list must stay empty")
+  // calls have every kind but "image": a result's pictures have no call
+  const gotUse = (o) => JSON.stringify(normalize(o).toolUseDetails)
+  if (gotUse({}) !== JSON.stringify(callAll)) throw new Error(`missing call field: ${gotUse({})}`)
+  if (gotUse({ toolUseDetails: ["edit", "nope", "edit"] }) !== JSON.stringify(["edit"])) throw new Error(`unknown call kinds kept: ${gotUse({ toolUseDetails: ["edit", "nope", "edit"] })}`)
+  if (gotUse({ toolUseDetails: ["image"] }) !== "[]") throw new Error("image must not be a call kind")
+  if (gotUse({ toolUseDetails: [] }) !== "[]") throw new Error("an empty call list must stay empty")
   // a subagent's kinds are their own list, normalized the same way
   const gotSub = (o) => JSON.stringify(normalize(o).subagentToolResultDetails)
   if (gotSub({}) !== JSON.stringify(all)) throw new Error(`missing subagent field: ${gotSub({})}`)
   if (gotSub({ subagentToolResultDetails: ["bash", "nope", "bash"] }) !== JSON.stringify(["bash"])) throw new Error(`subagent unknown kinds kept: ${gotSub({ subagentToolResultDetails: ["bash", "nope", "bash"] })}`)
   if (gotSub({ subagentToolResultDetails: [] }) !== "[]") throw new Error("an empty subagent list must stay empty")
-  // the two lists never fall back to each other
+  const gotSubUse = (o) => JSON.stringify(normalize(o).subagentToolUseDetails)
+  if (gotSubUse({}) !== JSON.stringify(callAll)) throw new Error(`missing subagent call field: ${gotSubUse({})}`)
+  // the lists never fall back to each other
   if (got({ toolResultDetails: ["read"], subagentToolResultDetails: ["bash"] }) !== JSON.stringify(["read"])) throw new Error("the main list took the subagent's kinds")
   if (gotSub({ toolResultDetails: ["read"], subagentToolResultDetails: ["bash"] }) !== JSON.stringify(["bash"])) throw new Error("the subagent list took the main kinds")
+  if (gotUse({ toolUseDetails: ["edit"], subagentToolUseDetails: ["web"] }) !== JSON.stringify(["edit"])) throw new Error("the main call list took the subagent's kinds")
+  if (gotSubUse({ toolUseDetails: ["edit"], subagentToolUseDetails: ["web"] }) !== JSON.stringify(["web"])) throw new Error("the subagent call list took the main kinds")
+  if (JSON.stringify(normalize({}).toolUseDetails) !== JSON.stringify(normalize({}).subagentToolUseDetails)) throw new Error("the two call lists differ at defaults")
 })
 
-test("tool result kinds follow each agent's tool names", () => {
+test("tool kinds follow each agent's tool names", () => {
   const cases = [
     ["Read", "read"], ["read_file", "read"], ["read_many_files", "read"], ["view_image", "read"],
-    ["Bash", "bash"], ["BashOutput", "bash"], ["run_shell_command", "bash"], ["local_shell", "bash"],
+    ["Bash", "bash"], ["BashOutput", "bash"], ["run_shell_command", "bash"], ["local_shell", "bash"], ["run_terminal_cmd", "bash"],
+    ["Edit", "edit"], ["MultiEdit", "edit"], ["NotebookEdit", "edit"], ["apply_patch", "edit"], ["replace", "edit"], ["str_replace_editor", "edit"],
+    ["Write", "write"], ["write_file", "write"], ["create_file", "write"],
+    ["Glob", "glob"], ["list_directory", "glob"],
+    ["Grep", "grep"], ["grep_search", "grep"], ["search_file_content", "grep"], ["codebase_search", "grep"],
+    ["WebFetch", "web"], ["WebSearch", "web"], ["google_web_search", "web"], ["fetch", "web"],
+    ["Agent", "agent"], ["Task", "agent"], ["Workflow", "agent"], ["SendMessage", "agent"],
+    ["Skill", "skill"], ["ToolSearch", "toolsearch"], ["search_tools", "toolsearch"],
     ["mcp__filesystem__read_file", "mcp"], ["developer__shell", "mcp"],
-    ["Glob", "others"], ["Grep", "others"], ["WebFetch", "others"],
+    ["TodoWrite", "others"],
   ]
   for (const [name, kind] of cases) {
     const got = toolKind(name)
@@ -1152,14 +1171,14 @@ test("tool result sub-options choose the kinds streamed", async () => {
         { type: "tool_use", id: "r2", name: "Read", input: {} },
         { type: "tool_use", id: "b1", name: "Bash", input: {} },
         { type: "tool_use", id: "m1", name: "mcp__fs__read", input: {} },
-        { type: "tool_use", id: "g1", name: "Glob", input: {} },
+        { type: "tool_use", id: "g1", name: "TodoWrite", input: {} },
       ] },
       { role: "user", content: [
         { type: "tool_result", tool_use_id: "r1", content: "file words" },
         { type: "tool_result", tool_use_id: "r2", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: img } }] },
         { type: "tool_result", tool_use_id: "b1", content: "ls out" },
         { type: "tool_result", tool_use_id: "m1", content: "mcp out" },
-        { type: "tool_result", tool_use_id: "g1", content: "glob out" },
+        { type: "tool_result", tool_use_id: "g1", content: "todo out" },
       ] },
     ],
   })
@@ -1185,7 +1204,7 @@ test("tool result sub-options choose the kinds streamed", async () => {
   s = await sent(["mcp"])
   if (!has(s, "mcp out") || has(s, "ls out")) throw new Error(`mcp: ${s}`)
   s = await sent(["others"])
-  if (!has(s, "glob out") || has(s, "mcp out")) throw new Error(`others: ${s}`)
+  if (!has(s, "todo out") || has(s, "mcp out")) throw new Error(`others: ${s}`)
   s = await sent([])
   if (s !== "") throw new Error(`empty kinds sent something: ${s}`)
 })
@@ -1231,4 +1250,40 @@ test("a subagent's tool results use their own kinds, independent of the main lis
   // the subagent's list may hold only pictures
   s = await sent({ kind: "subagent", options: { ...o, details: [], subagentDetails: ["tool_result"], subagentToolResultDetails: ["image"] } })
   if (!s.includes("tg://photo") || s.includes("file words") || s.includes("ls out")) throw new Error(`subagent image kinds: ${s}`)
+})
+
+test("tool call sub-options choose the kinds of calls streamed, a subagent's own", async () => {
+  const names = ["Read", "Bash", "Edit", "MultiEdit", "Write", "Glob", "Grep", "WebFetch", "Agent", "Skill", "ToolSearch", "mcp__fs__read", "TodoWrite"]
+  const content = names.map((name, i) => ({ type: "tool_use", id: `t${i}`, name, input: {} }))
+  const sent = async (over) => {
+    reset()
+    const calls = capture_calls()
+    const c = ctx(over)
+    onRequest(req(), c)
+    onResponse(reply(content), c)
+    await settled()
+    return calls.map((x) => {
+      if (x.body instanceof FormData) return JSON.parse(String(x.body.get("rich_message"))).markdown ?? ""
+      const p = JSON.parse(String(x.body))
+      return p.rich_message?.markdown ?? p.text ?? ""
+    }).filter((x) => x.includes("🔧")).join("\n")
+  }
+  const opts = { ...o, details: ["tool_use"], toolUseDetails: ["edit"] }
+  // only the edit family goes out
+  let s = await sent({ options: opts })
+  if (!s.includes("**Edit**") || !s.includes("**MultiEdit**")) throw new Error(`edit calls missing: ${s}`)
+  if (s.includes("**Read**") || s.includes("**Bash**") || s.includes("**mcp__fs__read**") || s.includes("**TodoWrite**")) throw new Error(`other kinds leaked: ${s}`)
+  // an MCP read is an MCP tool, not a read
+  s = await sent({ options: { ...o, details: ["tool_use"], toolUseDetails: ["mcp"] } })
+  if (!s.includes("mcp__fs__read") || s.includes("**Read**") || s.includes("**Edit**")) throw new Error(`mcp calls: ${s}`)
+  // the agent family holds Agent/Task/Workflow/SendMessage
+  s = await sent({ options: { ...o, details: ["tool_use"], toolUseDetails: ["agent"] } })
+  if (!s.includes("**Agent**") || s.includes("**Skill**")) throw new Error(`agent calls: ${s}`)
+  // none checked = no call at all
+  s = await sent({ options: { ...o, details: ["tool_use"], toolUseDetails: [] } })
+  if (s !== "") throw new Error(`empty call kinds sent something: ${s}`)
+  // a subagent's call kinds are its own, though the main list says edit
+  s = await sent({ kind: "subagent", options: { ...o, details: ["tool_use"], toolUseDetails: ["edit"], subagentDetails: ["tool_use"], subagentToolUseDetails: ["web"] } })
+  if (!s.includes("[sub] 🔧 **WebFetch**")) throw new Error(`subagent web call missing: ${s}`)
+  if (s.includes("**Edit**") || s.includes("**Read**")) throw new Error(`the main call list leaked into the subagent: ${s}`)
 })
