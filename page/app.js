@@ -355,8 +355,7 @@
     box.appendChild(textRow("API server", "server", "text", "https://api.telegram.org"))
     box.appendChild(textRow("Proxy", "proxy", "text", "socks5://127.0.0.1:1080"))
     box.appendChild(el("div", "row hint", t("Blank = the gateway's proxy (or direct if none). An http/https/socks5 URL, or \"direct\" to always go direct. Credentials: user:pass@host.")))
-    box.appendChild(el("div", "row hint", t("A user, a channel, or a group. For a forum group, set the topic too.")))
-    box.appendChild(el("span", "name", t("Default target")))
+    box.appendChild(el("span", "name", t("Default target (a user, a channel, or a group; for a forum group, set the topic too)")))
     // the fields mutate this object in place; the draft takes a normalized
     // copy each time, so keep handing them the same one (a fresh
     // draft.chat would orphan them after the first keystroke)
