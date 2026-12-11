@@ -8,6 +8,10 @@ export const defaults: Options = {
   debugFile: "magpie-telegram-stream.jsonl",
   debugFileMax: 10,
   server: "https://api.telegram.org",
+  // this plugin's own outbound proxy; "" follows the gateway's proxy
+  // setting (or goes direct when it has none), "direct" always goes direct:
+  // http(s):// or socks4/socks5(+h)://, credentials embedded
+  proxy: "",
   // the default send target, and the bot tokens that send to it
   chat: { chatId: 0, topicId: 0 }, // a user, a channel, or a group (topicId = forum topic)
   tokens: [], // bot tokens, round-robin per chat
@@ -49,6 +53,19 @@ export const CALL_KINDS = TOOL_KINDS.filter((k) => k !== "image")
 const kindsOf = (v: unknown, allowed: readonly string[]): string[] =>
   Array.isArray(v) ? [...new Set(v.map(String).filter((k) => allowed.includes(k)))] : allowed.slice()
 
+// proxyOf: the configured outbound proxy as the code uses it — a trimmed
+// URL with a supported scheme, "direct" (always connect directly, ignoring
+// the gateway's proxy), or "" (follow the gateway / direct by default) for
+// a missing or unusable one
+const PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks4a:", "socks5:", "socks5h:"]
+const proxyOf = (v: unknown): string => {
+  const s = typeof v === "string" ? v.trim() : ""
+  if (!s) return ""
+  if (s.toLowerCase() === "direct") return "direct"
+  try { return PROXY_SCHEMES.includes(new URL(s).protocol) ? s : "" }
+  catch { return "" }
+}
+
 export function normalize(raw: unknown): Options {
   const r = obj(raw)
   const o = { ...defaults, ...r } as Options
@@ -62,6 +79,7 @@ export function normalize(raw: unknown): Options {
   o.chat = o.chat && typeof o.chat === "object" && !Array.isArray(o.chat) ? o.chat : { chatId: 0, topicId: 0 }
   o.keys = o.keys && typeof o.keys === "object" && !Array.isArray(o.keys) ? o.keys as Record<string, KeyOverride> : {}
   o.enabled = o.enabled !== false
+  o.proxy = proxyOf(o.proxy)
   o.debug = o.debug === true
   o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
   o.debugFileMax = Number(o.debugFileMax) > 0 ? Number(o.debugFileMax) : 10

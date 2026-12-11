@@ -51,6 +51,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   "debugFile": "magpie-telegram-stream.jsonl",
   "debugFileMax": 10,
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
+  "proxy": "",                            // 本插件的出站代理（见下；留空 = 跟随网关，全局没设则直连）
   "chat": { "chatId": 0, "topicId": 0 },  // 默认发送目标：用户 / 频道 / 群组（topicId 0/1 = General，>1 = 指定话题）
   "tokens": [],                            // Bot 令牌池，发送时轮转取用；✅ 编辑复用发送它的令牌
   "keys": {                                // 按网关密钥覆盖（都可省略，省略则用默认）
@@ -69,6 +70,15 @@ magpie plugin add /path/to/magpie-telegram-stream
 ```
 
 - `keys` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；每项可只给 `chat` 或只给 `tokens`，缺的用默认；
+
+- `proxy` 是本插件自己的出站代理（只管插件发往 Telegram 的请求，不影响网关其他流量）：
+
+  - **留空**：跟随网关的全局代理设置（网关没设则直连）；
+  - **`direct`**：强制直连，绕过网关全局代理（网关设了全局代理、只想让这个插件单独直连时用这个）；
+  - **`http://` / `https://` 地址**：走 HTTP 代理（可带账号密码 `user:pass@host:port`）；
+  - **`socks5://` / `socks5h://` / `socks4://` / `socks4a://` 地址**：走 SOCKS 代理（可带账号密码）；
+  - 写错或协议不支持的值按留空处理。调试日志的 call 行会记代理的 host（不记账号密码），填了 `direct` 时记为 `direct`；
+  - 实现注记：Bun 的 fetch 不支持 SOCKS 且会忽略 undici dispatcher，所以 SOCKS 与 `direct` 走插件自带的极简 HTTP 客户端（自建 socket + SOCKS 握手），HTTP 代理走 fetch 原生 `proxy` 选项；无依赖（`bun install` 装的只有开发工具）。
 
 - footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（优先用回复里报告的 `model` / `modelVersion`——即上游自报的模型名；回复没报时才用客户端请求的 model 名）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
 

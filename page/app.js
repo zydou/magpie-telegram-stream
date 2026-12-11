@@ -9,7 +9,7 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org",
+    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", proxy: "",
     chat: { chatId: 0, topicId: 0 }, tokens: [], keys: {},
     details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
     toolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
@@ -353,6 +353,8 @@
     conn.appendChild(ch)
     var box = el("div", "box")
     box.appendChild(textRow("API server", "server", "text", "https://api.telegram.org"))
+    box.appendChild(textRow("Proxy", "proxy", "text", "socks5://127.0.0.1:1080"))
+    box.appendChild(el("div", "row hint", t("Blank = the gateway's proxy (or direct if none). An http/https/socks5 URL, or \"direct\" to always go direct. Credentials: user:pass@host.")))
     box.appendChild(el("div", "row hint", t("A user, a channel, or a group. For a forum group, set the topic too.")))
     box.appendChild(el("span", "name", t("Default target")))
     // the fields mutate this object in place; the draft takes a normalized

@@ -39,6 +39,10 @@ export interface Options {
   debugFile: string
   debugFileMax: number
   server: string
+  // this plugin's own outbound proxy: "" = the gateway's proxy / direct,
+// "direct" = always direct, ignoring the gateway's; an http(s) or
+// socks4/socks5 URL, credentials embedded if any
+  proxy: string
   chat: unknown
   tokens: string[]
   keys: Record<string, KeyOverride>
@@ -95,6 +99,7 @@ export interface SendResult { ok: boolean; status?: number; id?: number; error?:
 export interface BotConfig {
   token: string
   server: string
+  proxy?: string
   debug?: boolean
   debugFile?: string
   debugFileMax?: number

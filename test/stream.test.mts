@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from "bun:test"
 import fs from "node:fs"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { onRequest, onResponse, reset, settled } from "../src/hooks.mts"
@@ -1286,4 +1287,114 @@ test("tool call sub-options choose the kinds of calls streamed, a subagent's own
   s = await sent({ kind: "subagent", options: { ...o, details: ["tool_use"], toolUseDetails: ["edit"], subagentDetails: ["tool_use"], subagentToolUseDetails: ["web"] } })
   if (!s.includes("[sub] 🔧 **WebFetch**")) throw new Error(`subagent web call missing: ${s}`)
   if (s.includes("**Edit**") || s.includes("**Read**")) throw new Error(`the main call list leaked into the subagent: ${s}`)
+})
+
+test("proxy setting keeps only usable values, direct included", () => {
+  const got = (x) => normalize(x).proxy
+  if (got({}) !== "") throw new Error(`missing field: ${got({})}`)
+  if (got({ proxy: "  socks5://user:pass@127.0.0.1:1080  " }) !== "socks5://user:pass@127.0.0.1:1080") throw new Error(`socks5 with credentials not kept: ${got({ proxy: "socks5://user:pass@127.0.0.1:1080" })}`)
+  if (got({ proxy: "http://127.0.0.1:3128" }) !== "http://127.0.0.1:3128") throw new Error("http proxy not kept")
+  if (got({ proxy: "socks5h://127.0.0.1:1080" }) !== "socks5h://127.0.0.1:1080") throw new Error("socks5h not kept")
+  if (got({ proxy: "DIRECT" }) !== "direct") throw new Error(`direct not kept: ${got({ proxy: "DIRECT" })}`)
+  if (got({ proxy: "ftp://127.0.0.1:21" }) !== "") throw new Error("an unsupported scheme was kept")
+  if (got({ proxy: "not a url" }) !== "") throw new Error("garbage was kept")
+  if (got({ proxy: 42 }) !== "") throw new Error("a non-string was kept")
+})
+
+// a local fake Telegram on loopback, and the paths it was called on
+function fakeTelegram() {
+  const seen: string[] = []
+  const srv = Bun.serve({
+    port: 0,
+    fetch(req) {
+      seen.push(new URL(req.url).pathname)
+      return Response.json({ ok: true, result: { message_id: 7 } })
+    },
+  })
+  return { srv, seen }
+}
+
+// a toy SOCKS5 server on loopback: no auth, CONNECT, pipe both ways
+function toySocks5() {
+  let hits = 0
+  const live = new Set<net.Socket>()
+  const srv = net.createServer((client) => {
+    live.add(client)
+    client.on("close", () => live.delete(client))
+    let stage = 0
+    client.on("data", (d: Buffer) => {
+      if (stage === 0) {
+        hits++
+        client.write(Buffer.from([5, 0])); stage = 1
+        const rest = d.subarray(2 + d[1]); if (rest.length) go(rest)
+      } else if (stage === 1) go(d)
+    })
+    function go(d: Buffer) {
+      const atyp = d[3]; let host = "", off = 4
+      if (atyp === 1) { host = [...d.subarray(4, 8)].join("."); off = 8 }
+      else if (atyp === 3) { const len = d[4]; host = d.subarray(5, 5 + len).toString(); off = 5 + len }
+      else if (atyp === 4) { host = "127.0.0.1"; off = 20 }
+      else return client.destroy()
+      const up = net.connect(d.readUInt16BE(off), host, () => {
+        client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); stage = 2
+        const rest = d.subarray(off + 2); if (rest.length) up.write(rest)
+        client.pipe(up); up.pipe(client)
+      })
+      up.on("error", () => client.destroy())
+    }
+  })
+  return {
+    srv, hits: () => hits,
+    close: () => { for (const s of live) s.destroy(); srv.close() },
+  }
+}
+
+test("a configured socks5 proxy carries the sends, end to end", async () => {
+  const tg = fakeTelegram()
+  const px = toySocks5()
+  await new Promise<void>((r) => px.srv.listen(0, "127.0.0.1", r))
+  const port = (px.srv.address() as net.AddressInfo).port
+  try {
+    const c = ctx({ options: { ...o, server: `http://127.0.0.1:${tg.srv.port}`, proxy: `socks5://127.0.0.1:${port}` } })
+    onRequest(req(), c)
+    onResponse(reply([{ type: "text", text: "via proxy" }]), c)
+    await settled()
+    if (px.hits() === 0) throw new Error("the proxy was never contacted")
+    if (!tg.seen.some((p) => p.endsWith("/sendRichMessage"))) throw new Error(`nothing arrived through the proxy: ${tg.seen}`)
+    if (posted.length) throw new Error("the global fetch was used despite the proxy")
+  } finally { tg.srv.stop(true); px.close() }
+})
+
+test("\"direct\" bypasses the global fetch and connects straight", async () => {
+  const tg = fakeTelegram()
+  try {
+    const c = ctx({ options: { ...o, server: `http://127.0.0.1:${tg.srv.port}`, proxy: "direct" } })
+    onRequest(req(), c)
+    onResponse(reply([{ type: "text", text: "straight there" }]), c)
+    await settled()
+    if (!tg.seen.some((p) => p.endsWith("/sendRichMessage"))) throw new Error(`nothing arrived direct: ${tg.seen}`)
+    if (posted.length) throw new Error("the global fetch was used despite direct")
+  } finally { tg.srv.stop(true) }
+})
+
+test("an unusable proxy setting falls back to the global fetch", async () => {
+  const c = ctx({ options: { ...o, proxy: "ftp://127.0.0.1:21" } })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "hi" }]), c)
+  await settled()
+  if (!posted.length) throw new Error("nothing was posted through the fallback")
+})
+
+test("an http proxy setting is handed to fetch as its proxy option", async () => {
+  const inits: any[] = []
+  globalThis.fetch = async (url, init) => {
+    inits.push(init)
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: { ...o, proxy: "http://127.0.0.1:3128" } })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "hi" }]), c)
+  await settled()
+  if (!inits.length) throw new Error("nothing was fetched")
+  if (inits.some((i) => i?.proxy !== "http://127.0.0.1:3128")) throw new Error(`the proxy option was not passed: ${JSON.stringify(inits.map((i) => i?.proxy))}`)
 })
