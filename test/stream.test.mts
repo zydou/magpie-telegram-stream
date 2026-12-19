@@ -395,9 +395,12 @@ test("tool_result streams the answer the next request carries, deduped", async (
   if (!results[0].includes("Bash") || !results[0].includes("the output")) throw new Error(`result body wrong: ${results[0]}`)
 })
 
-// the picture the user asked to test with: a real 1408×736 PNG
-const IMG = path.join(os.homedir(), "AI-Wave-Logo.min.png")
-const IMG_BYTES = fs.readFileSync(IMG)
+// a 64×64 PNG, inline so the suite runs on any machine — a real picture,
+// because the tests compare the uploaded bytes with the file's
+const IMG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAb0lEQVR42u3aMREAMAgEQVzFNaIwQgRQUaXI/swZ2PrjZPXPBQAAAAAAAAAAAAAAAAAAAABg3esBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwkAAAAAAAAAAAAAAAAAAAAAACjC6IMOuDFPE/XAAAAAElFTkSuQmCC",
+  "base64",
+)
 const IMG_B64 = IMG_BYTES.toString("base64")
 
 function imageRequest(b64 = IMG_B64, media = "image/png") {
@@ -456,6 +459,62 @@ test("a format Telegram cannot show as a photo embeds as a document", async () =
   const rich = JSON.parse(String(form.get("rich_message")))
   if (!rich.markdown.includes("tg://document?id=")) throw new Error(`no document link: ${rich.markdown}`)
   if (rich.media[0].media.type !== "document") throw new Error(`webp went as ${rich.media[0].media.type}`)
+})
+
+test("more pictures than one rich message takes are split across messages", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], body: init.body })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const pictures = (n) => JSON.stringify({
+    model: "m",
+    tools: [{ name: "Read" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "look at these" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu1", name: "Read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: Array.from({ length: n }, () => ({ type: "image", source: { type: "base64", media_type: "image/png", data: IMG_B64 } })) }] },
+    ],
+  })
+  const c = ctx({ options: { ...o, details: ["tool_result"] } })
+  onRequest(req(), c)
+  onRequest(pictures(60), c)
+  await settled()
+  const multipart = calls.filter((x) => x.body instanceof FormData)
+  if (multipart.length !== 2) throw new Error(`expected 2 picture messages, got ${multipart.length}`)
+  let total = 0
+  for (const x of multipart) {
+    const rich = JSON.parse(String(x.body.get("rich_message")))
+    if (rich.media.length > 50) throw new Error(`a message carried ${rich.media.length} media`)
+    total += rich.media.length
+    // only the pictures this piece links travel with it
+    for (const m of rich.media) if (!rich.markdown.includes(m.id)) throw new Error(`unlinked media ${m.id}`)
+  }
+  if (total !== 60) throw new Error(`the split lost media: ${total}`)
+})
+
+test("a reply past the rich limits is split across messages, never dropped", async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const m = String(url).match(/\/bot[^/]+\/(\w+)$/)
+    calls.push({ method: m[1], params: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const said = "这是一段很长的测试文本。".repeat(2000)
+  const c = ctx()
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: said }]), c)
+  await settled()
+  const sends = calls.filter((x) => x.method === "sendRichMessage")
+  if (sends.length < 2) throw new Error(`expected several messages, got ${sends.length}`)
+  for (const x of sends) {
+    const md = x.params.rich_message.markdown
+    if ([...md].length > 32768) throw new Error(`a message over the character cap: ${[...md].length}`)
+    if (Buffer.byteLength(md) > 65536) throw new Error(`a message over the byte cap: ${Buffer.byteLength(md)}`)
+  }
+  const whole = sends.map((x) => x.params.rich_message.markdown.replace(/\n\n<footer>[\s\S]*<\/footer>$/, "")).join("")
+  if (whole !== said) throw new Error(`the split lost content: ${whole.length} of ${said.length} characters`)
 })
 
 // a reply may carry pictures: Gemini puts them in inlineData parts, a Chat
@@ -930,14 +989,6 @@ test("two tokens let one chat send every minInterval/2, each bot at minInterval"
     const gaps = ts.slice(1).map((x, i) => x - ts[i])
     if (gaps.some((g) => g < 170)) throw new Error(`${tok} sent faster than the per-bot gap: ${gaps}`)
   }
-})
-
-test("oversized bodies split at newlines", async () => {
-  const { split_text } = await import("../src/telegram.mts")
-  const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\n")
-  const parts = split_text(text, 200)
-  if (parts.length < 5) throw new Error(`too few pieces: ${parts.length}`)
-  if (parts.some((p) => [...p].length > 200)) throw new Error("piece over limit")
 })
 
 test("a finished turn edits the last ⏳ message in place — no second notification", async () => {

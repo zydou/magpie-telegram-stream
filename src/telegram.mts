@@ -354,28 +354,6 @@ export async function classify(
 
 const real_sleep: Sleep = (s) => new Promise((r) => setTimeout(r, s * 1000))
 
-// split_text: the longest prefix of text that fits limit chars, cut at a
-// newline when one sits nearby, everything oversized delivered as pieces.
-// Char counts, not bytes — CJK content. htb's shape, ported.
-export function split_text(text: string, limit: number): string[] {
-  const chunks: string[] = []
-  let rest = text
-  while (rest.length) {
-    let chunk = [...rest].slice(0, limit).join("")
-    let tail = rest.slice(chunk.length)
-    if (tail) {
-      const cut = chunk.lastIndexOf("\n")
-      if (cut > 0) {
-        tail = rest.slice(cut)
-        chunk = chunk.slice(0, cut)
-      }
-    }
-    chunks.push(chunk)
-    rest = tail.trim()
-  }
-  return chunks.filter((c) => c.trim() !== "")
-}
-
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" }
 
 // richBody: the markdown a message carries — the event's own text, and the

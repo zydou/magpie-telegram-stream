@@ -4,16 +4,14 @@
 // pacing rebuilds the queue but never the stream's turn state.
 import { render as renderFooter } from "./footer.mts"
 import { makeJob, makeQueue, type Job, type Queue } from "./queue.mts"
-import { split_text } from "./telegram.mts"
+import { splitRich } from "./split.mts"
 import { pickToken, tokensOf } from "./targets.mts"
 import type { Bot, HookKey, MediaPart, Options, SendContext, SentMessage, Target } from "./types.mts"
-
-const RICH_CHARS = 32000
 
 export interface Sender {
   deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null, media?: MediaPart[]): Promise<SentMessage | null>
   enqueue(o: Options, to: Target, job: Job<any>): void
-  post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string): Promise<SentMessage | null>
+  post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string): Promise<SentMessage | null>
   pick(o: Options, key: HookKey | undefined, chat: number | string): string
   settled(): Promise<void>
   reset(): void
@@ -59,15 +57,19 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     pending.add(p)
   }
 
-  // post: the pieces of one message, sent in order, answering the last id.
-  // Callers inside a queue job use it directly; enqueuing from inside a job
-  // would wait on itself.
-  async function post(cfg: Options & { token: string }, to: Target, pieces: string[], footer: string, emoji: string, media: MediaPart[] = []): Promise<SentMessage | null> {
+  // post: one body cut into the messages Telegram takes, sent in order,
+  // answering the last id. The cut follows every rich message cap — chars,
+  // bytes, blocks, media — and reserves the footer's own cost. Callers
+  // inside a queue job use it directly; enqueuing from inside a job would
+  // wait on itself.
+  async function post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string, media: MediaPart[] = []): Promise<SentMessage | null> {
+    const pieces = splitRich(body, footer)
     let id: number | null = null
     for (const piece of pieces) {
       // an embedded picture travels with the piece that links it (a split
-      // body's links stay whole — split_text cuts at newlines)
-      const mine = media.filter((m) => piece.includes(`tg://${m.kind}?id=${m.id}`))
+      // body's links stay whole — splitRich cuts at lines). The closing
+      // paren keeps im1 from matching im10.
+      const mine = media.filter((m) => piece.includes(`tg://${m.kind}?id=${m.id})`))
       const r = await bot.send(cfg, to, piece, footer, mine)
       if (r.ok && r.id) id = r.id
     }
@@ -85,7 +87,7 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     const job = makeJob<SentMessage | null>({
       topic: to.topicId, mergeKey, body, footer, emoji, media,
       pool: tokensOf(o, { key: ctx.key }).length, // the lane paces per bot: gap / pool
-      run: (j) => post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, split_text(j.body, RICH_CHARS), j.footer, emoji, j.media),
+      run: (j) => post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, j.body, j.footer, emoji, j.media),
     })
     enqueue(o, to, job)
     return job.promise

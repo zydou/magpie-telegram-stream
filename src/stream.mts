@@ -24,10 +24,8 @@ import { background, compacting, continuedText, hasTools, newestUserText, notifi
 import { createSender } from "./sender.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
-import { split_text } from "./telegram.mts"
 import type { Bot, FooterTarget, HookContext, ImagePart, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
 
-const RICH_CHARS = 32000
 const TITLE_CHARS = 30
 const STALE = 24 * 3600 * 1000
 // a multipart photo may be 10 MB, any other file 50 MB (bots/api.md); a
@@ -358,7 +356,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             // a failed turn already said ❌ with its reason; the note would repeat it
             const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
             const footer = renderFooter({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
-            await sender.post({ ...o, token: sender.pick(o, ctx?.key, to.chatId) }, to, split_text(`${note}\n${w.took} ${duration(ms, w)}`, RICH_CHARS), footer, failed ? "❌" : "✅")
+            await sender.post({ ...o, token: sender.pick(o, ctx?.key, to.chatId) }, to, `${note}\n${w.took} ${duration(ms, w)}`, footer, failed ? "❌" : "✅")
           }
         },
       })

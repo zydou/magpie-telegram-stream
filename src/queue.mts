@@ -23,11 +23,14 @@ import type { MediaPart } from "./types.mts"
 // merged). Media embeds merge with the text: one backlogged message can
 // carry several tool results' pictures.
 
-// A rich message takes up to 32768 UTF-8 characters and 500 blocks
-// (bots/api/rich-messages.md). A merged body must stay under both: RICH_CHARS
-// in sender.mts is the split limit for one body, and each tool event is one
-// fenced code block, so MERGE_JOBS caps how many may fold together.
+// A rich message takes up to 32768 UTF-8 characters, 65536 bytes of markdown
+// source, 500 blocks and 50 media attachments (bots/api/rich-messages.md). A
+// merged body must stay under all of them: split.mts cuts an oversized body,
+// but a merge past these caps would just be cut again, so MERGE_MOST and
+// MERGE_BYTES keep it whole, and each tool event is one fenced code block, so
+// MERGE_JOBS caps how many may fold together.
 const MERGE_MOST = 32000 // chars; the rich text limit minus room for the footer
+const MERGE_BYTES = 64000 // bytes; the markdown source limit minus room for the footer
 const MERGE_JOBS = 100 // fenced blocks; well under the 500-block limit
 const MERGE_MEDIA = 50 // the rich message's media attachment limit
 
@@ -79,7 +82,8 @@ export function makeQueue({ pause, gap, globalGap, clock }: QueueOptions = {}): 
     if (tail && job.mergeKey && tail.mergeKey === job.mergeKey && tail.topic === job.topic &&
         tail.merged < MERGE_JOBS &&
         tail.media.length + job.media.length <= MERGE_MEDIA &&
-        tail.body.length + job.body.length + 2 <= MERGE_MOST) {
+        tail.body.length + job.body.length + 2 <= MERGE_MOST &&
+        Buffer.byteLength(tail.body) + Buffer.byteLength(job.body) + 2 <= MERGE_BYTES) {
       tail.body = `${tail.body}\n\n${job.body}`
       tail.media.push(...job.media)
       tail.merged += 1

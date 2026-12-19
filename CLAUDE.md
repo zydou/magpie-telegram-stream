@@ -16,7 +16,8 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
     stream.mts   turn state: open/close, titles, prompt/tool_result, the ✅ flip
     sender.mts   send layer: queue lifecycle, token rotation, footer
     queue.mts    per-chat FIFO, per-bot pacing, backlog merging
-    telegram.mts Bot API client: retries, 429, rich→plain, splitting
+    telegram.mts Bot API client: retries, 429, rich→plain
+    split.mts    rich message caps: chars, source bytes, blocks, media
     request.mts  request-side protocol reading (chat/responses/anthropic/gemini); tool kinds
     reply.mts    reply-side reading: blocks (images too), usage, ending, truncation
     media.mts    inline image reading: data: URLs, base64 sniffing
@@ -37,6 +38,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 - A refusal is a terminal answer, and its text is part of the reply: Anthropic `stop_reason: "refusal"` ends the turn, a Chat `message.refusal` (or a refusal content part) and a Responses output `refusal` part stream as text. Anthropic `model_context_window_exceeded` counts as a truncated reply, as `max_tokens` does.
 - Tool calls and tool results are filtered while their `tool_use` / `tool_result` detail is on: `toolUseDetails` / `toolResultDetails` name the kinds kept, and a subagent's own `subagentToolUseDetails` / `subagentToolResultDetails` are independent of the main lists (`stream.mts` picks by `isSub`). `toolKind` names a call or result by its tool's name — read, bash, edit, write, glob, grep, web, agent (Agent/Task/Workflow/SendMessage), skill, toolsearch, mcp (names starting `mcp` or holding `__`, checked first), others. `image` is not a name and is results-only — any result carrying pictures also matches it; `CALL_KINDS` is `TOOL_KINDS` without it. The page's `TOOL_KINDS`/`CALL_KINDS`, the defaults and `options.mts`'s lists must stay in step; a missing kind list means all kinds (older configs).
 - Rich first (`sendRichMessage`), plain on rejection; that fallback is the only safe retry (Telegram may have taken the rich one). Never retry after a 200 without `result`, nor after an API-level 4xx.
+- A body over any rich message cap — 32768 characters, 65536 bytes of markdown source (past it the server answers `RICH_MESSAGE_MARKDOWN_TOO_LARGE`), 500 blocks, 50 media — is split into several messages by `split.mts` before sending, never truncated: cuts land at blank-line paragraphs first, then lines, then inside a line. A code fence a cut lands inside is closed and re-opened, media spread ≤ 50 per message, and every piece reserves the footer's own cost (the ✅ flip adds the duration to it).
 - Outbound proxy (`proxy` option): `""` = the global fetch, so the gateway's global dispatcher applies (and tests patch that fetch). `http(s)://` rides fetch's `proxy` option. SOCKS and `"direct"` use `rawFetch` — a hand-dialed socket (SOCKS4/5 handshake; names always passed to a SOCKS5 proxy, since some proxies/edges reset IP-literal tunnels) plus a minimal HTTP/1.1 POST reading the whole reply — because Bun's fetch rejects SOCKS proxies and ignores undici dispatchers (verified empirically; do not reintroduce undici here). Neither transport logs proxy credentials: the call trace carries the proxy host only, or `direct`.
 - Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line).
 - Merging: same chat + topic + mergeKey, only into a not-yet-started tail, and only while there is a backlog.
@@ -47,6 +49,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 ## Testing
 
 - Tests fake the network by patching `globalThis.fetch` (the default transport reads it at call time); `reset()` / `settled()` from `src/hooks.mts` between and after cases.
+- A test never reads a file from the machine it runs on (the project is developed across machines): fixtures are inlined, e.g. the picture the image tests upload is a base64 PNG in the test. Only `os.tmpdir()` scratch files are written.
 - Queue tests use real timers with tiny gaps; assert spacing bounds loosely (a few ms of slack) or they flake.
 
 ## Conventions
