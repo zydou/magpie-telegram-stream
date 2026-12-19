@@ -23,10 +23,12 @@ const ownOf = (o: Pick<Options, "keys">, ctx?: HookContext): KeyOverride | null 
 }
 
 // targetOf: the { chatId, topicId } a key's messages go to, or null when the
-// key has no target at all (0 = drop, as before).
+// stream is dropped. A key's own target is authoritative — 0 in it drops that
+// key even when a default target exists; without one the default applies.
 export function targetOf(o: TargetOptions, ctx?: HookContext): Target | null {
-  const t = pickTarget(ownOf(o, ctx)?.chat) ?? pickTarget(o.chat)
-  return t
+  const own = ownOf(o, ctx)?.chat
+  if (own && typeof own === "object") return pickTarget(own)
+  return pickTarget(o.chat)
 }
 
 // tokensOf: the bot tokens a key may send with, its own if it named any,

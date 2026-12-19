@@ -25,7 +25,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **回复里内嵌的图片也会发**：图像模型把图片直接放在回复里时——Gemini 的 `inlineData` parts、Chat 的 `image_url` / `images` / `multi_mod_content`（data: URL）、Responses 的 `image_generation_call`——每段连续的图片作为一条 `🖼️` 消息发送，同样用 `tg://photo` / `tg://document` + `attach://` 内嵌（连续多张合在一条里，上限 50）；受 `text` 这个 details 控制，页脚照常带用量。这类消息**不参与 ✅ 原地编辑**（编辑不重传图片）；超过 Telegram 上传限制的图会降级：photo 上限 10 MB（超了转 document），document 上限 50 MB（超了跳过）。只内嵌 base64；指向 http(s) 的图片链接不下载、不发送；`thought` 图片（模型的思考产物）不发；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`src/request.mts` / `src/reply.mts` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
 - **footer 带本轮 token 用量**（回复原生 usage，精确值）：`⬆️1.2K ⚡️45 ⬇️340`，完成编辑时刷新为最终值并附用时（`📁proj · 12 min`）；零值连标签一起消失，≥1000 缩写 K 去掉 .0；
-- **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`（0 或 1 = 默认的 General 话题，发送时不传 thread），`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，发送时轮转取用（多个 bot 分摊限流）。每条消息记下是哪个令牌发的，✅ 原地编辑用同一个令牌——`editMessageText` 只能改自己发的消息。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；`chatId` 为 0 = 该 key 丢弃；
+- **发送目标与令牌**：`chat` 是默认目标（用户 / 频道 / 群组，群组可带话题 `topicId`（0 或 1 = 默认的 General 话题，发送时不传 thread），`chatId` 支持数字或 `@channel`）；`tokens` 是 Bot 令牌池，发送时轮转取用（多个 bot 分摊限流）。每条消息记下是哪个令牌发的，✅ 原地编辑用同一个令牌——`editMessageText` 只能改自己发的消息。任一 gateway key 可在 `keys` 里单独覆盖目标或令牌，没覆盖的用默认；**`chatId` 填 0 = 跳过**：默认目标填 0 时，没有单独目标的 key 全部不发送；某个 key 自己的目标填 0 时只丢这个 key（即使默认目标有效）；
 - **中途接入的会话也能推**：插件在网关重启后（内存轮次清空）或一轮工具循环中途才看到某个会话时，用网关给的 `ctx.query`（最新用户原话）懒开启这一轮——提问补发一次、后续工具结果照常，最终回答同样 ✅；
 - **子代理（`ctx.kind === "subagent"`）默认不进流**——它们的事件属于主对话；勾了「子代理」分区的类型后，它们用自己的 `subagentDetails` 过滤（与主代理独立），消息带 `[sub]` 前缀，轮次也独立；
 - 每条消息 rich 优先（Telegram 原生 `sendRichMessage`，markdown 渲染 + `<footer>` 块），被拒降级 plain——这是唯一安全的重试（Telegram 可能已受理 rich）。
@@ -53,7 +53,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   "debugFileKeep": 5,                      // 保留的文件数（含当前文件）
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "proxy": "",                            // 本插件的出站代理（见下；留空 = 跟随网关，全局没设则直连）
-  "chat": { "chatId": 0, "topicId": 0 },  // 默认发送目标：用户 / 频道 / 群组（topicId 0/1 = General，>1 = 指定话题）
+  "chat": { "chatId": 0, "topicId": 0 },  // 默认发送目标：用户 / 频道 / 群组（topicId 0/1 = General，>1 = 指定话题；chatId 0 = 不发送）
   "tokens": [],                            // Bot 令牌池，发送时轮转取用；✅ 编辑复用发送它的令牌
   "keys": {                                // 按网关密钥覆盖（都可省略，省略则用默认）
     "4090": { "chat": { "chatId": -1001234567890, "topicId": 3 }, "tokens": ["789:XYZ…"] }

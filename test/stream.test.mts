@@ -102,6 +102,23 @@ test("a key with no own target uses the default; no default target = nothing", a
   if (posted.length !== 2 || posted.some((p) => p.params.message_thread_id !== 9)) throw new Error("the default target's topic not honored")
 })
 
+test("a key whose own target is 0 is dropped, even with a default target", async () => {
+  const o2 = { ...o, keys: { "4090": { chat: { chatId: 0, topicId: 0 } } } }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "dropped" }]), c)
+  await settled()
+  if (posted.length !== 0) throw new Error(`a key target of 0 still sent: ${posted.length}`)
+
+  // a key with an override that names no target falls back to the default
+  const o3 = { ...o, keys: { mac: { tokens: ["t2"] } } }
+  const c2 = ctx({ key: { id: "k2", name: "mac" }, options: o3 })
+  onRequest(req(), c2)
+  onResponse(reply([{ type: "text", text: "goes" }]), c2)
+  await settled()
+  if (posted.length === 0) throw new Error("a key with no own target sent nothing")
+})
+
 test("subagent events are skipped", async () => {
   onRequest(req(), ctx({ kind: "subagent" }))
   onResponse(reply([{ type: "text", text: "sub" }]), ctx({ kind: "subagent" }))

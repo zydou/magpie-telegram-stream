@@ -237,14 +237,17 @@
 
   // the target (a user, a channel, or a group, optionally a topic), as three
   // fields: chat id / @name, topic id, and a label
-  function targetFields(target, onChange) {
+  // targetFields: a chat ID and a topic. `present` shows an explicit 0 as 0
+  // instead of a blank field, so a key can tell "0 = drop this key" from
+  // "blank = use the default".
+  function targetFields(target, onChange, present) {
     var wrap = el("div", "row trow")
     var cid = el("input")
     cid.type = "text"
     cid.autocomplete = "off"
     cid.spellcheck = false
     cid.placeholder = t("Chat ID or @channel")
-    cid.value = target.chatId == null || target.chatId === 0 ? "" : String(target.chatId)
+    cid.value = target.chatId === 0 && !present ? "" : String(target.chatId)
     var tid = el("input")
     tid.type = "number"
     tid.min = "0"
@@ -253,9 +256,9 @@
     cid.addEventListener("input", function () {
       var v = cid.value.trim()
       target.chatId = v === "" ? 0 : (/^-?\d+$/.test(v) ? Number(v) : v)
-      onChange()
+      onChange(v)
     })
-    tid.addEventListener("input", function () { target.topicId = Number(tid.value) || 0; onChange() })
+    tid.addEventListener("input", function () { target.topicId = Number(tid.value) || 0; onChange(cid.value.trim()) })
     wrap.append(cid, tid)
     return wrap
   }
@@ -277,13 +280,14 @@
     head.append(el("span", "name", t("Gateway key")), name0, rm)
     var entry = draft.keys[name] || {}
     var body = el("div", "col")
-    body.appendChild(el("div", "row hint", t("Leave the target or tokens blank to use the default.")))
+    body.appendChild(el("div", "row hint", t("Leave a field blank to use the default. A target of 0 drops this key's stream.")))
     var chat = normTarget(entry.chat || { chatId: 0, topicId: 0 })
     body.appendChild(el("span", "name", t("Target (optional)")))
-    body.appendChild(targetFields(chat, function () {
-      draft.keys[name] = Object.assign({}, draft.keys[name], { chat: normTarget(chat) })
+    body.appendChild(targetFields(chat, function (raw) {
+      if (raw === "") delete draft.keys[name].chat
+      else draft.keys[name] = Object.assign({}, draft.keys[name], { chat: normTarget(chat) })
       change()
-    }))
+    }, entry.chat != null))
     body.appendChild(tokensRow("Tokens (optional)", Array.isArray(entry.tokens) ? entry.tokens : [], function (list) {
       draft.keys[name] = Object.assign({}, draft.keys[name], { tokens: list })
     }, "123456:ABC…"))
@@ -361,6 +365,7 @@
     // draft.chat would orphan them after the first keystroke)
     var chat = draft.chat
     box.appendChild(targetFields(chat, function () { draft.chat = normTarget(chat); change() }))
+    box.appendChild(el("div", "row hint", t("Chat ID 0 sends nothing for keys without their own target.")))
     box.appendChild(tokensRow("Bot tokens", draft.tokens, function (list) { draft.tokens = list }, "123456:ABC…"))
     if (!draft.tokens.length) box.appendChild(el("div", "row", t("No token yet. Nothing is streamed.")))
     conn.appendChild(box)
