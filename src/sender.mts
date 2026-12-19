@@ -8,8 +8,12 @@ import { splitRich } from "./split.mts"
 import { pickToken, tokensOf } from "./targets.mts"
 import type { Bot, HookKey, MediaPart, Options, SendContext, SentMessage, Target } from "./types.mts"
 
+// Translator: the body as it should go out — a translation through the
+// gateway, run inside the job so the request's path never waits on it
+export type Translator = (body: string) => Promise<string>
+
 export interface Sender {
-  deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null, media?: MediaPart[]): Promise<SentMessage | null>
+  deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null, media?: MediaPart[], translate?: Translator | null): Promise<SentMessage | null>
   enqueue(o: Options, to: Target, job: Job<any>): void
   post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string): Promise<SentMessage | null>
   pick(o: Options, key: HookKey | undefined, chat: number | string): string
@@ -79,15 +83,24 @@ export function createSender({ bot }: { bot: Bot }): Sender {
   }
 
   // send: queue one message for its chat, in order. mergeKey lets a backed-up
-  // queue fold consecutive same-topic tool events into one message.
-  function send(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> {
+  // queue fold consecutive same-topic tool events into one message. A
+  // translator, when given, turns the body at send time — inside the job,
+  // after the lane's gap, so a slow model never holds the request path.
+  function send(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = [], translate: Translator | null = null): Promise<SentMessage | null> {
     const footer = renderFooter({ ...o, status: emoji, key_name: o.key_name ?? ctx.key?.name ?? "" }, ctx.target, ctx.usage)
+    // a subagent's events say so at the head of the body. The prefix goes on
+    // at send time, after the translation, so a translator never sees it and
+    // a merged body carries it once.
+    const prefix = ctx.target.sub ? "[sub] " : ""
     // the token is chosen when the job runs, not when it is queued: a long
     // backlog should still spread across the pool
     const job = makeJob<SentMessage | null>({
       topic: to.topicId, mergeKey, body, footer, emoji, media,
       pool: tokensOf(o, { key: ctx.key }).length, // the lane paces per bot: gap / pool
-      run: (j) => post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, j.body, j.footer, emoji, j.media),
+      run: async (j) => {
+        const said = prefix + (translate ? await translate(j.body) : j.body)
+        return post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, said, j.footer, emoji, j.media)
+      },
     })
     enqueue(o, to, job)
     return job.promise
@@ -97,8 +110,8 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     dispatch(queueFor(o).enqueue(String(to.chatId), job))
   }
 
-  function deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> {
-    return send(o, ctx, to, emoji, body, mergeKey, media)
+  function deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = [], translate: Translator | null = null): Promise<SentMessage | null> {
+    return send(o, ctx, to, emoji, body, mergeKey, media, translate)
   }
 
   // settled waits for every queued send and flip. A flip is queued behind

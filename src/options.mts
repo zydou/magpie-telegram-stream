@@ -2,6 +2,10 @@
 // the rest of the code never sees a missing or mistyped one.
 import type { KeyOverride, Options } from "./types.mts"
 
+// TRANSLATE_PROMPT: the built-in system message a translation is asked with;
+// the translatePrompt setting replaces it
+export const TRANSLATE_PROMPT = "Translate the message into Simplified Chinese. Keep Markdown, code blocks, inline code, URLs, file paths, command lines and identifiers exactly as they are. Reply with the translation alone, with no explanation and no quotes around it."
+
 export const defaults: Options = {
   enabled: true,
   debug: false,
@@ -32,6 +36,13 @@ export const defaults: Options = {
   minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
   globalInterval: 33, // ms across all chats, ~30/s (0 = off)
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+  // the gateway model that translates English thinking and reply text into
+  // Simplified Chinese; "" = send the text as it is
+  translateModel: "",
+  // the system message that asks for the translation; "" = the built-in one
+  translatePrompt: TRANSLATE_PROMPT,
+  // the longest a translation may take, in seconds; one value for every block
+  translateTimeout: 120,
 }
 
 const strings = (v: unknown): string[] =>
@@ -87,6 +98,9 @@ export function normalize(raw: unknown): Options {
   o.debugFileKeep = Number(o.debugFileKeep) >= 1 ? Math.min(Math.floor(Number(o.debugFileKeep)), 100) : 5
   o.minInterval = ms(o.minInterval, 1000)
   o.globalInterval = ms(o.globalInterval, 33)
+  o.translateModel = typeof o.translateModel === "string" ? o.translateModel.trim() : ""
+  o.translatePrompt = typeof o.translatePrompt === "string" && o.translatePrompt.trim() ? o.translatePrompt.trim() : TRANSLATE_PROMPT
+  o.translateTimeout = Number.isFinite(Number(o.translateTimeout)) && Number(o.translateTimeout) > 0 ? Number(o.translateTimeout) : 120
   return o
 }
 

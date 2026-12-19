@@ -19,6 +19,8 @@
     subagentToolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
     minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+    translateModel: "", translateTimeout: 120,
+    translatePrompt: "Translate the message into Simplified Chinese. Keep Markdown, code blocks, inline code, URLs, file paths, command lines and identifiers exactly as they are. Reply with the translation alone, with no explanation and no quotes around it.",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
   // meaning there (that list is what a subagent sends)
@@ -87,6 +89,9 @@
     r.subagentToolResultDetails = normKinds(o && o.subagentToolResultDetails, TOOL_KINDS)
     r.minInterval = Number(r.minInterval) >= 0 ? Number(r.minInterval) : 1000
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
+    r.translateModel = typeof r.translateModel === "string" ? r.translateModel.trim() : ""
+    r.translateTimeout = Number(r.translateTimeout) > 0 ? Number(r.translateTimeout) : 120
+    r.translatePrompt = typeof r.translatePrompt === "string" && r.translatePrompt.trim() ? r.translatePrompt.trim() : DEFAULTS.translatePrompt
     return r
   }
   function normTarget(c) {
@@ -423,6 +428,19 @@
     })
     ss.appendChild(ssbox)
     root.appendChild(ss)
+
+    var tr = el("section")
+    var trh = el("div", "head")
+    trh.appendChild(el("h2", "", t("Translation")))
+    tr.appendChild(trh)
+    var trbox = el("div", "box")
+    trbox.appendChild(textRow("Translation model (empty = off)", "translateModel", "text", "openai/gpt-5.5"))
+    trbox.appendChild(textRow("Translation timeout (s)", "translateTimeout", "number", "120"))
+    trbox.appendChild(areaRow("Translation prompt (empty = default)", "translatePrompt", DEFAULTS.translatePrompt))
+    trbox.appendChild(el("div", "row hint", t("The system message sent with every translation; empty uses the built-in default.")))
+    trbox.appendChild(el("div", "row hint", t("English thinking and reply text are translated into Simplified Chinese through the gateway before they are sent; tool calls and results are never translated. The model is one of the gateway's, such as provider/model or a routing group's name. A translation that fails or takes longer than the timeout sends the original.")))
+    tr.appendChild(trbox)
+    root.appendChild(tr)
 
     var ft = el("section")
     var fh = el("div", "head")

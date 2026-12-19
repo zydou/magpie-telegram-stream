@@ -363,6 +363,8 @@ test("options merge with defaults", () => {
   if (merged.debugFileKeep !== 5) throw new Error("debugFileKeep default wrong")
   if (merged.minInterval !== 1000) throw new Error("minInterval default wrong")
   if (merged.globalInterval !== 33) throw new Error("globalInterval default wrong")
+  if (merged.translateModel !== "") throw new Error("translateModel default wrong")
+  if (merged.translateTimeout !== 120) throw new Error("translateTimeout default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")
   if (!Array.isArray(merged.subagentDetails) || merged.subagentDetails.length !== 0) throw new Error("subagentDetails default wrong")
 })
@@ -1522,4 +1524,114 @@ test("an http proxy setting is handed to fetch as its proxy option", async () =>
   await settled()
   if (!inits.length) throw new Error("nothing was fetched")
   if (inits.some((i) => i?.proxy !== "http://127.0.0.1:3128")) throw new Error(`the proxy option was not passed: ${JSON.stringify(inits.map((i) => i?.proxy))}`)
+})
+
+// ---- translation: English thinking and reply text go out in Chinese ----
+
+// a gateway-aware fetch: the translation route answers with translate(text),
+// every other URL is Telegram's
+function use_gateway_fetch(translate = (text) => `【译】${text}`) {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    const body = init?.body instanceof FormData ? null : JSON.parse(String(init.body))
+    if (u.endsWith("/v1/chat/completions")) {
+      calls.push({ url: u, headers: init.headers, body })
+      return new Response(JSON.stringify({ choices: [{ message: { content: translate(body.messages.at(-1).content) } }] }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    posted.push({ url: u, params: body })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: posted.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  return calls
+}
+
+test("English thinking and text go out translated; Chinese text and tool calls do not", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["thinking", "text", "tool_use"] }
+  const calls = use_gateway_fetch()
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([
+    { type: "thinking", thinking: "Let me check the parser first, because the input is empty." },
+    { type: "text", text: "这是一个中文回答，不需要翻译。" },
+    { type: "tool_use", id: "t1", name: "Bash", input: { cmd: "ls -la" } },
+  ]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.startsWith("【译】Let me check the parser"))) throw new Error(`thinking not translated: ${bodies.join(" | ")}`)
+  if (bodies.some((b) => b.startsWith("Let me check the parser"))) throw new Error("the English thinking went out as it was")
+  if (!bodies.some((b) => b.startsWith("这是一个中文回答"))) throw new Error("Chinese text was translated")
+  if (!bodies.some((b) => b.includes("ls -la"))) throw new Error("the tool call was lost")
+  // one call: the thinking. The Chinese block and the tool call asked for nothing
+  if (calls.length !== 1) throw new Error(`expected one translation, got ${calls.length}`)
+  const call = calls[0]
+  if (call.headers.authorization !== "Bearer magpie-telegram-stream") throw new Error(`translation not marked as the plugin's: ${call.headers.authorization}`)
+  if (call.headers["user-agent"] !== "magpie-telegram-stream/1.0") throw new Error("translation UA missing")
+  if (call.body.model !== "openai/gpt-5.5" || call.body.stream !== false) throw new Error("translation body wrong")
+  if (!String(call.body.messages[0].content).includes("Simplified Chinese")) throw new Error("translation prompt missing")
+  if (call.body.messages.at(-1).content !== "Let me check the parser first, because the input is empty.") throw new Error("translation input wrong")
+})
+
+test("the ✅ flip carries the translated body", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  use_gateway_fetch()
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "I fixed the parser and the tests pass now." }]), c)
+  await settled()
+  const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
+  if (!send || !send.params.rich_message.markdown.startsWith("【译】I fixed the parser")) throw new Error("the ⏳ message is not translated")
+  const edit = posted.find((p) => String(p.url).endsWith("/editMessageText"))
+  if (!edit || !edit.params.rich_message.markdown.startsWith("【译】I fixed the parser")) throw new Error("the ✅ flip lost the translation")
+})
+
+test("a translation that fails sends the original text and the turn still ends", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith("/v1/chat/completions")) return new Response("nope", { status: 500 })
+    posted.push({ url: u, params: JSON.parse(String(init.body)) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: posted.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "The parser fails when the input is empty." }]), c)
+  await settled()
+  const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
+  if (!send || !send.params.rich_message.markdown.startsWith("The parser fails")) throw new Error("the original text was lost")
+  const edit = posted.find((p) => String(p.url).endsWith("/editMessageText"))
+  if (!edit || !edit.params.rich_message.markdown.includes("✅")) throw new Error("the turn did not end")
+})
+
+test("the plugin's own translation call is never a turn", async () => {
+  for (const agent of ["telegram-stream", "magpie-telegram-stream"]) {
+    posted.length = 0
+    const c = ctx({ agent })
+    onRequest(req(), c)
+    onResponse(reply([{ type: "text", text: "The message, translated." }]), c)
+    await settled()
+    if (posted.length !== 0) throw new Error(`the ${agent} call was streamed`)
+  }
+})
+
+test("a block that is only code is not translated", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  const calls = use_gateway_fetch()
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "```bash\nnpm install express\n```" }]), c)
+  await settled()
+  if (calls.length !== 0) throw new Error("a code block was translated")
+  const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
+  if (!send || !send.params.rich_message.markdown.includes("npm install express")) throw new Error("the code was lost")
+})
+
+test("a subagent's translated text keeps its [sub] prefix", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", subagentDetails: ["text"] }
+  use_gateway_fetch()
+  const c = ctx({ options: o2, kind: "subagent" })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "The subagent finished its work." }]), c)
+  await settled()
+  const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
+  if (!send || !send.params.rich_message.markdown.startsWith("[sub] 【译】The subagent finished")) throw new Error(`prefix lost: ${send?.params.rich_message.markdown}`)
 })

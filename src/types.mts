@@ -61,6 +61,13 @@ export interface Options {
   minInterval: number
   globalInterval: number
   footerFormat: string
+  // the gateway model that turns English thinking and reply text into
+  // Simplified Chinese before it goes out; "" = send the text as it is
+  translateModel: string
+  // the system message that asks for the translation; "" = the built-in one
+  translatePrompt: string
+  // the longest a translation may take, in seconds; one value for every block
+  translateTimeout: number
   // set per message by the sender; a user may also set them
   status?: string
   key_name?: string

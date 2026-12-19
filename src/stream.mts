@@ -22,6 +22,7 @@ import { makeJob } from "./queue.mts"
 import { blocks, ending, errorText, truncated, usageOf } from "./reply.mts"
 import { background, compacting, continuedText, hasTools, newestUserText, notificationOnly, opensTurn, progressSummary, toolKind, toolResults } from "./request.mts"
 import { createSender } from "./sender.mts"
+import { isEnglish, isTranslationCall, translateText } from "./translate.mts"
 import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
 import type { Bot, FooterTarget, HookContext, ImagePart, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
@@ -136,19 +137,31 @@ export function createStream({ bot }: { bot: Bot }): Stream {
     for (const [k, v] of titles) if (t - v.seen > STALE) titles.delete(k)
   }
 
-  // send: apply the [sub] prefix and the null target, then the sender's queue.
-  function deliver(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, body: string, usage: Usage, mergeKey: string | null = null, media: MediaPart[] = []): Promise<SentMessage | null> | null {
+  // send: apply the null target, then the sender's queue. A block given a
+  // translator (see translate.mts) is turned inside the send job, off the
+  // request's path; a subagent's [sub] prefix is the sender's, added after
+  // the translation.
+  function deliver(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, body: string, usage: Usage, mergeKey: string | null = null, media: MediaPart[] = [], translate: ((b: string) => Promise<string>) | null = null): Promise<SentMessage | null> | null {
     if (!to) return null // a key with no target: silently nothing
-    // a subagent's events say so at the head of the body: they share the
-    // conversation's topic, and a reader must be able to tell them apart
-    const said = target.sub ? `[sub] ${body}` : body
-    return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, said, mergeKey, media)
+    return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, body, mergeKey, media, translate)
+  }
+
+  // translator: the words as they should go out — through the translation
+  // model when the block reads as English and one is set. The call runs in
+  // the send job (sender.mts), never in the hook: the gateway's hook timeout
+  // has nothing to do with it, and the turn is already streaming.
+  function translator(o: Options, text: string): ((b: string) => Promise<string>) | null {
+    if (!o.translateModel || !isEnglish(text)) return null
+    return (b) => translateText(o, b)
   }
 
   function request(rawBody: unknown, ctx?: HookContext): undefined {
     try {
       const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody
       const o = normalize(ctx?.options)
+      // the plugin's own translation call (translate.mts): never a turn of
+      // its own, so a translation can't stream or translate itself
+      if (isTranslationCall(ctx)) return skip(o, "request", "translation call")
       log(o, "hook", { hook: "onRequest", ctx: hookCtx(ctx), body })
       if (!usable(o)) return skip(o, "request", !o.enabled ? "disabled" : o.tokens.length === 0 ? "no token" : "no details")
       const to = targetOf(o, ctx)
@@ -245,6 +258,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
     try {
       const reply: any = typeof rawReply === "string" && rawReply !== "null" ? JSON.parse(rawReply) : rawReply
       const o = normalize(ctx?.options)
+      if (isTranslationCall(ctx)) return skip(o, "response", "translation call")
       const turn = ctx?.state?.stream?.turn
       if (!turn || turns.get(turn.base) !== turn) return skip(o, "response", "no open turn")
       turn.seen = now()
@@ -298,7 +312,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             const text = String(b.text ?? "").trim()
             if (!text) continue
             const emoji = kind === "thinking" ? "💭" : "⏳"
-            const job = deliver(o, ctx, to, target, emoji, text, usage, null)
+            const job = deliver(o, ctx, to, target, emoji, text, usage, null, [], translator(o, text))
             if (emoji === "⏳") textJob = job
           }
         }

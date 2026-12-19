@@ -1,0 +1,121 @@
+import { test, afterEach } from "bun:test"
+import { isEnglish, isTranslationCall, translateText } from "../src/translate.mts"
+import { normalize } from "../src/options.mts"
+
+const real_fetch = globalThis.fetch
+afterEach(() => {
+  globalThis.fetch = real_fetch
+  delete process.env.MAGPIE_ADDR
+})
+
+const opts = (over = {}) => normalize({ translateModel: "openai/gpt-5.5", ...over })
+
+test("English prose is English, Chinese prose is not", () => {
+  if (!isEnglish("The parser fails when the input is empty, because the context window overflows.")) throw new Error("English missed")
+  if (isEnglish("这是一个中文句子，用来测试语言检测。")) throw new Error("Chinese taken for English")
+  if (isEnglish("これはテストです。よろしくお願いします。")) throw new Error("Japanese taken for English")
+  if (isEnglish("OK")) throw new Error("two letters taken for prose")
+})
+
+test("English that carries Chinese terms is still English", () => {
+  // the terms do not settle it: the English words do
+  if (!isEnglish("Use 上下文 to 压缩 the prompt, and check the 解析器 first.")) throw new Error("English with Chinese terms missed")
+  if (!isEnglish("The 解析器 fails when the input is empty, because the 上下文 is lost.")) throw new Error("a Chinese noun inside English prose stopped it")
+})
+
+test("Chinese prose that carries English identifiers is not English", () => {
+  if (isEnglish("把 getUserById 改成 loadUserById，并更新调用点。")) throw new Error("a Chinese sentence with identifiers was translated")
+  if (isEnglish("请把 parser 的代码修好，然后运行 build 脚本。")) throw new Error("Chinese with an English word was translated")
+})
+
+test("code, URLs and short blocks carry no prose to translate", () => {
+  if (isEnglish("```bash\nnpm install express cors\n```")) throw new Error("a fenced command was translated")
+  if (isEnglish("https://example.com/a/very/long/path/to/a/page")) throw new Error("a URL was translated")
+  if (isEnglish("`npm run build`")) throw new Error("inline code alone was translated")
+})
+
+test("the translation timeout is one value for every block, from the settings", () => {
+  if (normalize({}).translateTimeout !== 120) throw new Error("the default timeout is not 120 s")
+  if (normalize({ translateTimeout: 300 }).translateTimeout !== 300) throw new Error("a configured timeout was lost")
+  if (normalize({ translateTimeout: "300" }).translateTimeout !== 300) throw new Error("a numeric string was not read")
+  for (const bad of [0, -5, "abc", "", null, undefined]) {
+    if (normalize({ translateTimeout: bad }).translateTimeout !== 120) throw new Error(`an unusable timeout (${bad}) was taken`)
+  }
+})
+
+test("the translation prompt is the user's, or the built-in one when blank", () => {
+  const builtin = normalize({}).translatePrompt
+  if (!builtin.includes("Simplified Chinese")) throw new Error("the built-in prompt is missing")
+  if (normalize({ translatePrompt: "   " }).translatePrompt !== builtin) throw new Error("a blank prompt was taken")
+  if (normalize({ translatePrompt: "  Say it in Chinese.  " }).translatePrompt !== "Say it in Chinese.") throw new Error("a custom prompt was not trimmed")
+})
+
+test("translateText asks the gateway's chat route as the plugin's own agent", async () => {
+  process.env.MAGPIE_ADDR = "127.0.0.1:3999"
+  let seen: any = null
+  globalThis.fetch = async (url, init) => {
+    seen = { url: String(url), init }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "  译文  " } }] }), { status: 200 })
+  }
+  const out = await translateText(opts(), "Hello world, this is English.")
+  if (out !== "译文") throw new Error(`unexpected translation: ${out}`)
+  if (seen.url !== "http://127.0.0.1:3999/v1/chat/completions") throw new Error(`wrong route: ${seen.url}`)
+  const h = seen.init.headers
+  if (h.authorization !== "Bearer magpie-telegram-stream") throw new Error(`wrong token: ${h.authorization}`)
+  if (h["user-agent"] !== "magpie-telegram-stream/1.0") throw new Error(`wrong UA: ${h["user-agent"]}`)
+  const body = JSON.parse(seen.init.body)
+  if (body.model !== "openai/gpt-5.5" || body.stream !== false) throw new Error("wrong body")
+  if (!String(body.messages[0].content).includes("Simplified Chinese")) throw new Error("prompt missing")
+  if (body.messages.at(-1).content !== "Hello world, this is English.") throw new Error("input lost")
+})
+
+test("the translation is asked with the configured system prompt", async () => {
+  let body: any = null
+  globalThis.fetch = async (_url, init) => {
+    body = JSON.parse(String(init.body))
+    return new Response(JSON.stringify({ choices: [{ message: { content: "译文" } }] }), { status: 200 })
+  }
+  await translateText(opts({ translatePrompt: "  翻成简体中文。  " }), "Hello there, this is English.")
+  if (body.messages[0].role !== "system") throw new Error("the prompt is not the system message")
+  if (body.messages[0].content !== "翻成简体中文。") throw new Error(`the custom prompt was not sent: ${body.messages[0].content}`)
+  await translateText(opts(), "Hello there, this is English.")
+  if (body.messages[0].content !== normalize({}).translatePrompt) throw new Error("the built-in prompt was not sent")
+})
+
+test("a translation that fails, times out or is unreadable leaves the text as it was", async () => {
+  const text = "Some English that should survive."
+  globalThis.fetch = async () => new Response("nope", { status: 500 })
+  if (await translateText(opts(), text) !== text) throw new Error("a 500 lost the text")
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: "   " } }] }), { status: 200 })
+  if (await translateText(opts(), text) !== text) throw new Error("an empty answer lost the text")
+  globalThis.fetch = async () => { throw new Error("offline") }
+  if (await translateText(opts(), text) !== text) throw new Error("a throw lost the text")
+})
+
+test("a translation past the timeout is cut and the text goes as it was", async () => {
+  // a call that never answers, aborted the way fetch aborts one
+  globalThis.fetch = (_url, init: any) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(new Error("The operation was aborted.")))
+  })
+  const text = "Some English that takes too long to say again."
+  const started = Date.now()
+  const out = await translateText(opts({ translateTimeout: 0.05 }), text)
+  if (out !== text) throw new Error("a timed-out translation lost the text")
+  if (Date.now() - started > 1000) throw new Error("the timeout did not cut the call")
+})
+
+test("no model set means no call at all", async () => {
+  let called = 0
+  globalThis.fetch = async () => { called++; return new Response("{}") }
+  const text = "Some English."
+  if (await translateText(normalize({}), text) !== text) throw new Error("text changed without a model")
+  if (called !== 0) throw new Error("a call went out without a model")
+})
+
+test("the plugin's own call is told apart from an agent's", () => {
+  if (!isTranslationCall({ agent: "telegram-stream" })) throw new Error("token marker missed")
+  if (!isTranslationCall({ agent: "magpie-telegram-stream" })) throw new Error("UA marker missed")
+  if (!isTranslationCall({ caller: { agent: "telegram-stream" } })) throw new Error("caller marker missed")
+  if (isTranslationCall({ agent: "claude" })) throw new Error("an agent's call was taken for the plugin's")
+  if (isTranslationCall(undefined)) throw new Error("no context was taken for the plugin's")
+})
