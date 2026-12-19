@@ -30,6 +30,7 @@
       "debug": false,
       "debugFile": "magpie-telegram-stream.jsonl",
       "debugFileMax": 10,
+      "debugFileKeep": 5,
       "server": "https://api.telegram.org",
       "proxy": "",
       "chat": {

@@ -38,6 +38,7 @@ export interface Options {
   debug: boolean
   debugFile: string
   debugFileMax: number
+  debugFileKeep: number
   server: string
   // this plugin's own outbound proxy: "" = the gateway's proxy / direct,
 // "direct" = always direct, ignoring the gateway's; an http(s) or

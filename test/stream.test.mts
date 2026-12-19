@@ -250,20 +250,24 @@ test("a failed send shows as a reply line carrying Telegram's own words", async 
   } finally { try { fs.unlinkSync(file) } catch {} }
 })
 
-test("the debug file restarts once it passes debugFileMax, which is configurable", async () => {
+test("the debug file rotates once it passes debugFileMax, which is configurable", async () => {
   const file = path.join(os.tmpdir(), `stream-cap-${process.pid}-${Date.now()}.jsonl`)
   try {
     fs.writeFileSync(file, "x".repeat(2 * 1024 * 1024 + 1))
-    // 2 MiB is over a 1 MiB cap: the file restarts
+    // 2 MiB is over a 1 MiB cap: the file becomes .1 and a new one starts
     const small = ctx({ options: { ...o, debug: true, debugFile: file, debugFileMax: 1 } })
     onRequest(req(), small)
     await settled()
     const { flush } = await import("../src/debug.mts")
     await flush()
     const logged = fs.readFileSync(file, "utf8").trim().split("\n")
-    if (logged.length !== 1) throw new Error(`expected the file restarted at 1 MiB, got ${logged.length} lines`)
+    if (logged.length !== 1) throw new Error(`expected a fresh file at 1 MiB, got ${logged.length} lines`)
     if (JSON.parse(logged[0]).type !== "hook") throw new Error("the new line is missing")
-  } finally { try { fs.unlinkSync(file) } catch {} }
+    if (!fs.readFileSync(`${file}.1`, "utf8").startsWith("xxxx")) throw new Error("the full slice was not rotated to .1")
+  } finally {
+    try { fs.unlinkSync(file) } catch {}
+    try { fs.unlinkSync(`${file}.1`) } catch {}
+  }
 
   const file2 = path.join(os.tmpdir(), `stream-cap2-${process.pid}-${Date.now()}.jsonl`)
   try {
@@ -280,6 +284,58 @@ test("the debug file restarts once it passes debugFileMax, which is configurable
   } finally { try { fs.unlinkSync(file2) } catch {} }
 })
 
+test("debugFileKeep keeps N files: the oldest slice is deleted, the rest shift back", async () => {
+  const file = path.join(os.tmpdir(), `stream-keep-${process.pid}-${Date.now()}.jsonl`)
+  const { flush } = await import("../src/debug.mts")
+  try {
+    fs.writeFileSync(file, "x".repeat(2 * 1024 * 1024 + 1)) // the current file, over the cap
+    fs.writeFileSync(`${file}.1`, "one\n")
+    fs.writeFileSync(`${file}.2`, "two\n")
+    // keep 3 files in all: current + .1 + .2, so .2's old content drops
+    const c = ctx({ options: { ...o, debug: true, debugFile: file, debugFileMax: 1, debugFileKeep: 3 } })
+    onRequest(req(), c)
+    await settled()
+    await flush()
+    if (!fs.readFileSync(`${file}.1`, "utf8").startsWith("xxxx")) throw new Error("the current file did not become .1")
+    if (fs.readFileSync(`${file}.2`, "utf8") !== "one\n") throw new Error(".1 did not shift to .2")
+    if (fs.existsSync(`${file}.3`)) throw new Error("the split went past the keep limit")
+    if (fs.existsSync(`${file}.0`)) throw new Error("a .0 slice appeared")
+    if (fs.readFileSync(file, "utf8").trim().split("\n").length !== 1) throw new Error("the new file did not start fresh")
+  } finally {
+    for (let i = 0; i <= 4; i++) try { fs.unlinkSync(`${file}.${i}`) } catch {}
+    try { fs.unlinkSync(file) } catch {}
+  }
+})
+
+test("a lowered debugFileKeep drops the slices it no longer allows; keep 1 restarts in place", async () => {
+  const file = path.join(os.tmpdir(), `stream-lower-${process.pid}-${Date.now()}.jsonl`)
+  const { flush } = await import("../src/debug.mts")
+  try {
+    fs.writeFileSync(file, "x".repeat(2 * 1024 * 1024 + 1))
+    for (const n of [1, 2, 3, 4]) fs.writeFileSync(`${file}.${n}`, `${n}\n`)
+    const c = ctx({ options: { ...o, debug: true, debugFile: file, debugFileMax: 1, debugFileKeep: 2 } })
+    onRequest(req(), c)
+    await settled()
+    await flush()
+    if (fs.existsSync(`${file}.2`) || fs.existsSync(`${file}.3`) || fs.existsSync(`${file}.4`)) throw new Error("a lowered keep left slices behind")
+    if (!fs.readFileSync(`${file}.1`, "utf8").startsWith("xxxx")) throw new Error("the current file did not become .1")
+  } finally {
+    for (let i = 0; i <= 4; i++) try { fs.unlinkSync(`${file}.${i}`) } catch {}
+    try { fs.unlinkSync(file) } catch {}
+  }
+
+  const one = path.join(os.tmpdir(), `stream-keep1-${process.pid}-${Date.now()}.jsonl`)
+  try {
+    fs.writeFileSync(one, "x".repeat(2 * 1024 * 1024 + 1))
+    const c = ctx({ options: { ...o, debug: true, debugFile: one, debugFileMax: 1, debugFileKeep: 1 } })
+    onRequest(req(), c)
+    await settled()
+    await flush()
+    if (fs.existsSync(`${one}.1`)) throw new Error("keep 1 made a slice")
+    if (fs.readFileSync(one, "utf8").trim().split("\n").length !== 1) throw new Error("keep 1 did not restart in place")
+  } finally { try { fs.unlinkSync(one) } catch {} }
+})
+
 test("options merge with defaults", () => {
   const merged = normalize({ token: "t" })
   if (merged.server !== "https://api.telegram.org") throw new Error("server default wrong")
@@ -287,6 +343,7 @@ test("options merge with defaults", () => {
   if (merged.debug !== false) throw new Error("debug default wrong")
   if (merged.debugFile !== "magpie-telegram-stream.jsonl") throw new Error("debugFile default wrong")
   if (merged.debugFileMax !== 10) throw new Error("debugFileMax default wrong")
+  if (merged.debugFileKeep !== 5) throw new Error("debugFileKeep default wrong")
   if (merged.minInterval !== 1000) throw new Error("minInterval default wrong")
   if (merged.globalInterval !== 33) throw new Error("globalInterval default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")

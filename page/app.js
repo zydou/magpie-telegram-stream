@@ -9,7 +9,7 @@
   var root = document.getElementById("root")
 
   var DEFAULTS = {
-    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, server: "https://api.telegram.org", proxy: "",
+    enabled: true, debug: false, debugFile: "magpie-telegram-stream.jsonl", debugFileMax: 10, debugFileKeep: 5, server: "https://api.telegram.org", proxy: "",
     chat: { chatId: 0, topicId: 0 }, tokens: [], keys: {},
     details: ["prompt", "thinking", "text", "tool_use", "tool_result", "error", "truncated", "turn_done"],
     toolUseDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "others"],
@@ -448,7 +448,8 @@
     dbox.appendChild(checkRow("Debug log", draft.debug === true, function (v) { draft.debug = v; change() }))
     dbox.appendChild(textRow("Debug log file", "debugFile", "text", "magpie-telegram-stream.jsonl"))
     dbox.appendChild(textRow("Max size (MiB)", "debugFileMax", "number", "10"))
-    dbox.appendChild(el("div", "row hint", t("JSONL, one {ts, type, …} object a line; the file restarts once it passes the size above. Relative paths land in magpie's config folder.")))
+    dbox.appendChild(textRow("Keep files", "debugFileKeep", "number", "5"))
+    dbox.appendChild(el("div", "row hint", t("JSONL, one {ts, type, …} object a line; once the file passes the size above it becomes .1, older slices shift back, and the one past the count above is deleted. Relative paths land in magpie's config folder.")))
     dg.appendChild(dbox)
     root.appendChild(dg)
 

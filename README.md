@@ -49,7 +49,8 @@ magpie plugin add /path/to/magpie-telegram-stream
   "enabled": true,
   "debug": false,                          // true = 详细日志写进 debugFile（见下）
   "debugFile": "magpie-telegram-stream.jsonl",
-  "debugFileMax": 10,
+  "debugFileMax": 10,                      // 每个文件的大小上限（MiB）
+  "debugFileKeep": 5,                      // 保留的文件数（含当前文件）
   "server": "https://api.telegram.org",   // 自定义端点，如本地 Bot API server
   "proxy": "",                            // 本插件的出站代理（见下；留空 = 跟随网关，全局没设则直连）
   "chat": { "chatId": 0, "topicId": 0 },  // 默认发送目标：用户 / 频道 / 群组（topicId 0/1 = General，>1 = 指定话题）
@@ -144,7 +145,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 重试、rich→plain 降级都不需要专门的事件：一次发送就是一组或多组 `call`→`reply`，等了几秒看相邻两行的 `ts` 差，为什么等看上一行 `reply.body.parameters.retry_after`。
 
 - 路径：相对路径落在 magpie 的配置目录（`XDG_CONFIG_HOME/magpie`，host 进程的工作目录，`settings.json` 旁边）。官方 Docker 镜像里 `XDG_CONFIG_HOME=/config`，即容器内 `/config/magpie/`——挂载了 `~/Docker/magpie:/config` 的话，宿主机上就是 `~/Docker/magpie/magpie-telegram-stream.jsonl`，不用额外挂卷；留空 = 不记。**不写 `docker logs`**（唯一的 stderr 输出是文件写不进去时的一行 warn）；
-- 上限：`debugFileMax`（MiB，默认 10，设置页可改）——文件超过上限时清空重写，只留最新一段，防止占满 VPS 磁盘；
+- 上限：`debugFileMax`（MiB，默认 10，设置页可改）与 `debugFileKeep`（保留文件数，默认 5，含当前文件）——文件超过 `debugFileMax` 时改名为 `<文件名>.1`，更早的分片依次后移（`.2`、`.3`…），超出 `debugFileKeep` 的那个自动删除，防止占满 VPS 磁盘；
 - 典型查询：
 
 ```sh

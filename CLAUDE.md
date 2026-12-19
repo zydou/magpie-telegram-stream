@@ -24,7 +24,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
     options.mts  defaults + normalization
     targets.mts  default/per-key target and token-pool selection
     footer.mts   footer rendering
-    debug.mts    JSONL packet capture
+    debug.mts    JSONL packet capture, rotating slices
     types.mts    shared types
 
 ## Invariants
@@ -40,7 +40,7 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 - Rich first (`sendRichMessage`), plain on rejection; that fallback is the only safe retry (Telegram may have taken the rich one). Never retry after a 200 without `result`, nor after an API-level 4xx.
 - A body over any rich message cap — 32768 characters, 65536 bytes of markdown source (past it the server answers `RICH_MESSAGE_MARKDOWN_TOO_LARGE`), 500 blocks, 50 media — is split into several messages by `split.mts` before sending, never truncated: cuts land at blank-line paragraphs first, then lines, then inside a line. A code fence a cut lands inside is closed and re-opened, media spread ≤ 50 per message, and every piece reserves the footer's own cost (the ✅ flip adds the duration to it).
 - Outbound proxy (`proxy` option): `""` = the global fetch, so the gateway's global dispatcher applies (and tests patch that fetch). `http(s)://` rides fetch's `proxy` option. SOCKS and `"direct"` use `rawFetch` — a hand-dialed socket (SOCKS4/5 handshake; names always passed to a SOCKS5 proxy, since some proxies/edges reset IP-literal tunnels) plus a minimal HTTP/1.1 POST reading the whole reply — because Bun's fetch rejects SOCKS proxies and ignores undici dispatchers (verified empirically; do not reintroduce undici here). Neither transport logs proxy credentials: the call trace carries the proxy host only, or `direct`.
-- Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line).
+- Debug output goes to the JSONL file only — never stderr (the host drops plugin stderr after one 4 MiB line). At `debugFileMax` MiB the file rotates: it becomes `<file>.1`, older slices shift back, and the one past `debugFileKeep` files (the current one included, default 5) is deleted; `debugFileKeep` 1 restarts in place, as the plugin once did.
 - Merging: same chat + topic + mergeKey, only into a not-yet-started tail, and only while there is a backlog.
 - `ctx.state.stream` carries the turn from onRequest to onResponse; a response with no open turn is skipped.
 - A tool result may carry images: Anthropic image blocks, a Responses output list's `input_image` parts, a Gemini `functionResponse`'s `parts` (`inlineData`). They embed in the tool result's own rich message: the body links them as `tg://photo?id=…` (or `tg://document?id=…`), the `rich_message.media` array names the `attach://` part, and sendRichMessage goes multipart. JPEG/PNG render as photo, everything else as document; one message carries up to 50 media. Merging folds media too, so ids must be unique across results — they come from one stream counter. Never call sendPhoto for these, and never log their base64 (the trace holds `{id, kind, media_type, bytes}`).

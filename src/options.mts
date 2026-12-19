@@ -7,6 +7,7 @@ export const defaults: Options = {
   debug: false,
   debugFile: "magpie-telegram-stream.jsonl",
   debugFileMax: 10,
+  debugFileKeep: 5, // files kept, the current one included
   server: "https://api.telegram.org",
   // this plugin's own outbound proxy; "" follows the gateway's proxy
   // setting (or goes direct when it has none), "direct" always goes direct:
@@ -83,6 +84,7 @@ export function normalize(raw: unknown): Options {
   o.debug = o.debug === true
   o.debugFile = typeof o.debugFile === "string" ? o.debugFile.trim() : ""
   o.debugFileMax = Number(o.debugFileMax) > 0 ? Number(o.debugFileMax) : 10
+  o.debugFileKeep = Number(o.debugFileKeep) >= 1 ? Math.min(Math.floor(Number(o.debugFileKeep)), 100) : 5
   o.minInterval = ms(o.minInterval, 1000)
   o.globalInterval = ms(o.globalInterval, 33)
   return o
