@@ -20,7 +20,7 @@ export function reset(): void {
   stream.reset()
 }
 
-// settled: for tests — wait for every queued send and flip.
+// settled: for tests — wait for every queued send, flip and translation.
 export function settled(): Promise<void> {
   return stream.settled()
 }

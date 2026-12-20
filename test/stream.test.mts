@@ -1528,9 +1528,20 @@ test("an http proxy setting is handed to fetch as its proxy option", async () =>
 
 // ---- translation: English thinking and reply text go out in Chinese ----
 
-// a gateway-aware fetch: the translation route answers with translate(text),
-// every other URL is Telegram's
-function use_gateway_fetch(translate = (text) => `【译】${text}`) {
+// the fake translation of each sentence a test sends
+const TRANSLATED = {
+  "Let me check the parser first, because the input is empty.": "我先检查一下解析器，因为输入是空的。",
+  "I fixed the parser and the tests pass now.": "我修好了解析器，测试现在通过了。",
+  "The parser is fixed now.": "解析器现在修好了。",
+  "The subagent finished its work.": "子代理完成了它的工作。",
+}
+// a gateway-aware fetch: the translation route answers with the sentence's
+// Chinese rendering, every other URL is Telegram's
+function use_gateway_fetch(translate = (text) => {
+  const said = TRANSLATED[text]
+  if (!said) throw new Error(`no fake translation for: ${text}`)
+  return said
+}) {
   const calls = []
   globalThis.fetch = async (url, init) => {
     const u = String(url)
@@ -1545,6 +1556,15 @@ function use_gateway_fetch(translate = (text) => `【译】${text}`) {
   return calls
 }
 
+// until: a real-timer wait for something the queue reaches asynchronously
+async function until(cond, what) {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
 test("English thinking and text go out translated; Chinese text and tool calls do not", async () => {
   const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["thinking", "text", "tool_use"] }
   const calls = use_gateway_fetch()
@@ -1556,11 +1576,14 @@ test("English thinking and text go out translated; Chinese text and tool calls d
     { type: "tool_use", id: "t1", name: "Bash", input: { cmd: "ls -la" } },
   ]), c)
   await settled()
-  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
-  if (!bodies.some((b) => b.startsWith("【译】Let me check the parser"))) throw new Error(`thinking not translated: ${bodies.join(" | ")}`)
-  if (bodies.some((b) => b.startsWith("Let me check the parser"))) throw new Error("the English thinking went out as it was")
-  if (!bodies.some((b) => b.startsWith("这是一个中文回答"))) throw new Error("Chinese text was translated")
-  if (!bodies.some((b) => b.includes("ls -la"))) throw new Error("the tool call was lost")
+  const sends = posted.filter((p) => String(p.url).endsWith("/sendRichMessage")).map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  const edits = posted.filter((p) => String(p.url).endsWith("/editMessageText")).map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  // the thinking went out as it was, then was edited into the translation
+  if (!sends.some((b) => b.startsWith("Let me check the parser"))) throw new Error(`the original thinking was not sent: ${sends.join(" | ")}`)
+  if (!edits.some((b) => b.startsWith("我先检查一下解析器"))) throw new Error(`thinking not translated: ${edits.join(" | ")}`)
+  if (!sends.some((b) => b.startsWith("这是一个中文回答"))) throw new Error("Chinese text was lost")
+  if (!sends.some((b) => b.includes("ls -la"))) throw new Error("the tool call was lost")
+  if (edits.some((b) => b.startsWith("这是一个中文回答") || b.includes("ls -la"))) throw new Error("a block that was not English was edited")
   // one call: the thinking. The Chinese block and the tool call asked for nothing
   if (calls.length !== 1) throw new Error(`expected one translation, got ${calls.length}`)
   const call = calls[0]
@@ -1579,9 +1602,12 @@ test("the ✅ flip carries the translated body", async () => {
   onResponse(reply([{ type: "text", text: "I fixed the parser and the tests pass now." }]), c)
   await settled()
   const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
-  if (!send || !send.params.rich_message.markdown.startsWith("【译】I fixed the parser")) throw new Error("the ⏳ message is not translated")
-  const edit = posted.find((p) => String(p.url).endsWith("/editMessageText"))
-  if (!edit || !edit.params.rich_message.markdown.startsWith("【译】I fixed the parser")) throw new Error("the ✅ flip lost the translation")
+  if (!send || !send.params.rich_message.markdown.startsWith("I fixed the parser")) throw new Error("the original ⏳ did not go out")
+  // whatever order the two edits ran in, the message ends translated and ✅
+  const edits = posted.filter((p) => String(p.url).endsWith("/editMessageText"))
+  const last = edits.at(-1)
+  if (!last || !last.params.rich_message.markdown.startsWith("我修好了解析器")) throw new Error(`the message is not translated: ${last?.params.rich_message.markdown}`)
+  if (!last.params.rich_message.markdown.includes("✅")) throw new Error("the translated message lost its ✅")
 })
 
 test("a translation that fails sends the original text and the turn still ends", async () => {
@@ -1633,5 +1659,55 @@ test("a subagent's translated text keeps its [sub] prefix", async () => {
   onResponse(reply([{ type: "text", text: "The subagent finished its work." }]), c)
   await settled()
   const send = posted.find((p) => String(p.url).endsWith("/sendRichMessage"))
-  if (!send || !send.params.rich_message.markdown.startsWith("[sub] 【译】The subagent finished")) throw new Error(`prefix lost: ${send?.params.rich_message.markdown}`)
+  if (!send || !send.params.rich_message.markdown.startsWith("[sub] The subagent finished")) throw new Error(`the original lost its prefix: ${send?.params.rich_message.markdown}`)
+  const edits = posted.filter((p) => String(p.url).endsWith("/editMessageText"))
+  const last = edits.at(-1)
+  if (!last || !last.params.rich_message.markdown.startsWith("[sub] 子代理完成了它的工作。")) throw new Error(`prefix lost: ${last?.params.rich_message.markdown}`)
+})
+
+test("the original goes out before the translation answers", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith("/v1/chat/completions")) {
+      // the model is slow: by the time it is even asked, the message is out
+      if (!posted.some((p) => String(p.url).endsWith("/sendRichMessage"))) throw new Error("the translation was asked before the message went out")
+      await new Promise((r) => setTimeout(r, 20))
+      return new Response(JSON.stringify({ choices: [{ message: { content: "解析器现在修好了。" } }] }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    posted.push({ url: u, params: JSON.parse(String(init.body)) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: posted.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "The parser is fixed now." }]), c)
+  await settled()
+  const edits = posted.filter((p) => String(p.url).endsWith("/editMessageText"))
+  if (!edits.some((p) => p.params.rich_message.markdown.startsWith("解析器现在修好了。"))) throw new Error("the translation never landed")
+})
+
+test("a translation landing after the ✅ flip keeps the ✅", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  let release = () => {}
+  const gate = new Promise((r) => { release = () => r(undefined) })
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith("/v1/chat/completions")) {
+      await gate
+      return new Response(JSON.stringify({ choices: [{ message: { content: "我修好了解析器，测试现在通过了。" } }] }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    posted.push({ url: u, params: JSON.parse(String(init.body)) })
+    return new Response(JSON.stringify({ ok: true, result: { message_id: posted.length } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const c = ctx({ options: o2 })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: "I fixed the parser and the tests pass now." }]), c)
+  // the turn ends without waiting for the model
+  await until(() => posted.some((p) => String(p.url).endsWith("/editMessageText") && String(p.params.rich_message.markdown).includes("✅")), "the ✅ flip")
+  release()
+  await settled()
+  const edits = posted.filter((p) => String(p.url).endsWith("/editMessageText"))
+  const last = edits.at(-1)
+  if (!last || !last.params.rich_message.markdown.startsWith("我修好了解析器")) throw new Error(`the late translation never landed: ${last?.params.rich_message.markdown}`)
+  if (!last.params.rich_message.markdown.includes("✅")) throw new Error("the late translation lost the ✅")
 })

@@ -100,7 +100,13 @@ export interface Turn {
 
 // a message the Bot API accepted: its id, its last piece's body, and the
 // token that sent it (an edit must use the same bot)
-export interface SentMessage { id: number; body: string; token: string }
+// Live: a message that is out and may still be rewritten — what it shows
+// now, the footer it carries and the bot that sent it. Edits queue on
+// `chain`, so the ✅ flip and a translation landing after it compose.
+export interface Live { id: number; token: string; body: string; footer: string; chain: Promise<unknown> }
+
+// SentMessage: a message the turn-end flips, and the live record it flips
+export interface SentMessage { live: Live }
 
 export interface SendResult { ok: boolean; status?: number; id?: number; error?: string }
 

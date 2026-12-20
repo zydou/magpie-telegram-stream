@@ -438,7 +438,7 @@
     trbox.appendChild(textRow("Translation timeout (s)", "translateTimeout", "number", "120"))
     trbox.appendChild(areaRow("Translation prompt (empty = default)", "translatePrompt", DEFAULTS.translatePrompt))
     trbox.appendChild(el("div", "row hint", t("The system message sent with every translation; empty uses the built-in default.")))
-    trbox.appendChild(el("div", "row hint", t("English thinking and reply text are translated into Simplified Chinese through the gateway before they are sent; tool calls and results are never translated. The model is one of the gateway's, such as provider/model or a routing group's name. A translation that fails or takes longer than the timeout sends the original.")))
+    trbox.appendChild(el("div", "row hint", t("English thinking and reply text go out at once in their original words, then are edited in place once the gateway's translation is ready; tool calls and results are never translated. The model is one of the gateway's, such as provider/model or a routing group's name. A translation that fails or takes longer than the timeout leaves the original.")))
     tr.appendChild(trbox)
     root.appendChild(tr)
 

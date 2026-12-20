@@ -6,16 +6,18 @@ import { render as renderFooter } from "./footer.mts"
 import { makeJob, makeQueue, type Job, type Queue } from "./queue.mts"
 import { splitRich } from "./split.mts"
 import { pickToken, tokensOf } from "./targets.mts"
-import type { Bot, HookKey, MediaPart, Options, SendContext, SentMessage, Target } from "./types.mts"
+import type { Bot, HookKey, Live, MediaPart, Options, SendContext, SentMessage, Target } from "./types.mts"
 
-// Translator: the body as it should go out — a translation through the
-// gateway, run inside the job so the request's path never waits on it
+// Translator: the body as it should read — a translation through the
+// gateway. It runs after the message went out, editing it in place, so a
+// slow model never holds the lane.
 export type Translator = (body: string) => Promise<string>
 
 export interface Sender {
   deliver(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey?: string | null, media?: MediaPart[], translate?: Translator | null): Promise<SentMessage | null>
   enqueue(o: Options, to: Target, job: Job<any>): void
   post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string): Promise<SentMessage | null>
+  flip(o: Options, to: Target, sent: SentMessage, footer: string): Promise<unknown>
   pick(o: Options, key: HookKey | undefined, chat: number | string): string
   settled(): Promise<void>
   reset(): void
@@ -61,36 +63,87 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     pending.add(p)
   }
 
-  // post: one body cut into the messages Telegram takes, sent in order,
-  // answering the last id. The cut follows every rich message cap — chars,
-  // bytes, blocks, media — and reserves the footer's own cost. Callers
-  // inside a queue job use it directly; enqueuing from inside a job would
-  // wait on itself.
-  async function post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string, media: MediaPart[] = []): Promise<SentMessage | null> {
+  // sendPieces: one body cut into the messages Telegram takes, sent in
+  // order. The cut follows every rich message cap — chars, bytes, blocks,
+  // media — and reserves the footer's own cost. Each answer is the live
+  // record of what that message shows, for the edits that may follow.
+  async function sendPieces(cfg: Options & { token: string }, to: Target, body: string, footer: string, media: MediaPart[] = []): Promise<{ pieces: string[]; lives: (Live | null)[] }> {
     const pieces = splitRich(body, footer)
-    let id: number | null = null
+    const lives: (Live | null)[] = []
     for (const piece of pieces) {
       // an embedded picture travels with the piece that links it (a split
       // body's links stay whole — splitRich cuts at lines). The closing
       // paren keeps im1 from matching im10.
       const mine = media.filter((m) => piece.includes(`tg://${m.kind}?id=${m.id})`))
       const r = await bot.send(cfg, to, piece, footer, mine)
-      if (r.ok && r.id) id = r.id
+      lives.push(r.ok && r.id ? { id: r.id, token: cfg.token, body: piece, footer, chain: Promise.resolve() } : null)
     }
-    // the sent message's id and the bot that sent it: the turn-end flips the
-    // ⏳ one in place, and only the same bot may edit it
-    return emoji === "⏳" && id ? { id, body: pieces.at(-1)!, token: cfg.token } : null
+    return { pieces, lives }
+  }
+
+  // editLive: rewrite one message in place, after every edit queued before
+  // it. The edit reads the message's footer when it runs, so an edit landing
+  // after the ✅ flip carries the ✅; the bot that sent the message edits it —
+  // editMessageText only edits a bot's own messages, so the pool's rotation
+  // never decides an edit.
+  function editLive(cfg: Options & { token: string }, to: Target, live: Live, body: string): Promise<unknown> {
+    live.chain = live.chain.then(async () => {
+      if (body === live.body) return
+      if (await bot.edit({ ...cfg, token: live.token }, to, live.id, body, live.footer)) live.body = body
+    })
+    return live.chain
+  }
+
+  // translateLive: the message as it should read — the model's translation
+  // of what was sent (the [sub] mark aside), or the original when the call
+  // failed or answered nothing new.
+  async function translateLive(cfg: Options & { token: string }, to: Target, live: Live, source: string, mark: string, translate: Translator): Promise<void> {
+    const said = await translate(source)
+    if (!said || said === source || said === source.trim()) return
+    await editLive(cfg, to, live, mark + said)
+  }
+
+  // post: one body as messages, answering the last live one. Callers inside
+  // a queue job use it directly; enqueuing from inside a job would wait on
+  // itself.
+  async function post(cfg: Options & { token: string }, to: Target, body: string, footer: string, emoji: string, media: MediaPart[] = []): Promise<SentMessage | null> {
+    const { lives } = await sendPieces(cfg, to, body, footer, media)
+    const live = lives.at(-1) ?? null
+    return emoji === "⏳" && live ? { live } : null
+  }
+
+  // flip: the turn-end edit — the ✅ footer, the duration in it, and what the
+  // message shows (a translation that landed first stays). It queues behind
+  // any translation edit still pending on the message. A message gone
+  // (deleted, or past the 48 h window) is replaced by a fresh one, which a
+  // later translation edit then follows.
+  function flip(o: Options, to: Target, sent: SentMessage, footer: string): Promise<unknown> {
+    const live = sent.live
+    const cfg = { ...o, token: live.token }
+    live.chain = live.chain.then(async () => {
+      if (await bot.edit(cfg, to, live.id, live.body, footer)) {
+        live.footer = footer
+        return
+      }
+      const r = await bot.send(cfg, to, live.body, footer)
+      if (r.ok && r.id) {
+        live.id = r.id
+        live.footer = footer
+      }
+    })
+    return live.chain
   }
 
   // send: queue one message for its chat, in order. mergeKey lets a backed-up
   // queue fold consecutive same-topic tool events into one message. A
-  // translator, when given, turns the body at send time — inside the job,
-  // after the lane's gap, so a slow model never holds the request path.
+  // translator, when given, follows each message the send put out: the
+  // original goes at once, and the translation edits it in place once the
+  // model answers, so the lane never waits on it.
   function send(o: Options, ctx: SendContext, to: Target, emoji: string, body: string, mergeKey: string | null = null, media: MediaPart[] = [], translate: Translator | null = null): Promise<SentMessage | null> {
     const footer = renderFooter({ ...o, status: emoji, key_name: o.key_name ?? ctx.key?.name ?? "" }, ctx.target, ctx.usage)
     // a subagent's events say so at the head of the body. The prefix goes on
-    // at send time, after the translation, so a translator never sees it and
-    // a merged body carries it once.
+    // at send time, and a translator is handed the piece without it, so the
+    // mark never reaches the model and a merged body carries it once.
     const prefix = ctx.target.sub ? "[sub] " : ""
     // the token is chosen when the job runs, not when it is queued: a long
     // backlog should still spread across the pool
@@ -98,8 +151,16 @@ export function createSender({ bot }: { bot: Bot }): Sender {
       topic: to.topicId, mergeKey, body, footer, emoji, media,
       pool: tokensOf(o, { key: ctx.key }).length, // the lane paces per bot: gap / pool
       run: async (j) => {
-        const said = prefix + (translate ? await translate(j.body) : j.body)
-        return post({ ...o, token: pick(o, ctx.key, to.chatId) }, to, said, j.footer, emoji, j.media)
+        const cfg = { ...o, token: pick(o, ctx.key, to.chatId) }
+        const { pieces, lives } = await sendPieces(cfg, to, prefix + j.body, j.footer, j.media)
+        if (translate) pieces.forEach((piece, i) => {
+          const live = lives[i]
+          if (!live) return
+          const mark = i === 0 && prefix && piece.startsWith(prefix) ? prefix : ""
+          dispatch(translateLive(cfg, to, live, mark ? piece.slice(mark.length) : piece, mark, translate))
+        })
+        const live = lives.at(-1) ?? null
+        return emoji === "⏳" && live ? { live } : null
       },
     })
     enqueue(o, to, job)
@@ -114,10 +175,10 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     return send(o, ctx, to, emoji, body, mergeKey, media, translate)
   }
 
-  // settled waits for every queued send and flip. A flip is queued behind
-  // its topic's lane, so the loop re-checks after each batch until nothing
-  // is pending: a flip enqueued while a send was still running is not in the
-  // first snapshot.
+  // settled waits for every queued send, flip and translation. A flip is
+  // queued behind its topic's lane, so the loop re-checks after each batch
+  // until nothing is pending: a flip enqueued while a send was still running
+  // is not in the first snapshot.
   async function settled(): Promise<void> {
     for (;;) {
       while (pending.size) await Promise.all([...pending].map((j) => j.catch(() => {})))
@@ -134,5 +195,5 @@ export function createSender({ bot }: { bot: Bot }): Sender {
     tokenTurn.clear()
   }
 
-  return { deliver, enqueue, post, pick, settled, reset }
+  return { deliver, enqueue, post, flip, pick, settled, reset }
 }

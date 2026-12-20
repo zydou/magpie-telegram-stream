@@ -21,7 +21,7 @@ magpie 的异步网关钩子（`onRequest` / `onResponse`）看到每个请求�
 - **按 chat 串行发送，按 bot 分摊节奏**：Telegram 的限流是按 **bot 在每个 chat** 算的——同一超级群的所有话题共享这个 bot 在该 chat 的「约 1 条/秒」配额，但每个 token 各有独立配额。同一 chat 的消息按产出顺序排队发出，`minInterval` 是**每个 bot** 的间隔：一个 chat 用 N 个令牌时，实际每条间隔为 `minInterval / N`（默认 1000ms、2 个令牌 = 0.5s 一条）。所有 chat 再共享 `globalInterval` 的全局节奏（默认 ≈30 条/秒）。一条被 429 卡住时，同 chat 后面的不会超车；不同 chat 并行；
 - **积压时合并**：某个 chat 排队积压时，同一话题连续的 `tool_use`（或 `tool_result`）会合并成一条消息（上限 32000 字 / 64000 字节 / 100 个代码块——rich message 的上限是 32768 字 / 65536 字节 / 500 block / 50 个媒体附件），而不是一条条慢慢发——高峰期这是比任何限流算法都有效的减负；
 - **每个事件一条消息**：💭 thinking、⏳ 回答、🔧 工具调用（参数全量 JSON 围栏，绝不截断）；超出 rich message 上限时**自动拆成多条**（优先在空行分段处切，段内按行切，超长单行硬切；代码围栏在切口处闭合重开，图片按每条 50 个分组）——按字符、UTF-8 字节、block、媒体四项上限计算，页脚的成本也预留出来，内容一条不丢；
-- **英文的思考和回答自动翻成中文**：设置 `translateModel`（填一个网关里的模型 ID）后，💭 思考和 ⏳ 回答文本在发送前先经**网关自己的** `/v1/chat/completions` 翻成简体中文——用的是用户已有的模型、密钥和路由，翻译调用在 Usage 里记成 `telegram-stream` 这个 agent。是否英文按**字母占比**判定，而不是"有没有汉字"：英文里夹着中文术语（"Use 上下文 to 压缩 the prompt"）照样翻译，中文句子里夹着英文标识符（"把 getUserById 改成 loadUserById"）不翻译；纯代码块、命令、URL 没有可翻的正文，不翻译。**只翻思考和回答文本**：工具调用（🔧）、工具结果（📤）、用户提问（💬）一律不翻。翻译在**发送队列里**异步进行，不占网关钩子的超时、不拖住请求路径，失败或超时就发原文——超时统一一个值，默认 120 秒，可在插件页面配置（长思考块不够用时调大即可）；翻译用的系统提示词也能在页面自定义；翻译请求带 `magpie-telegram-stream` 标记，插件自己的钩子会跳过它——不会出现"翻译触发新轮次、再翻译自己"的循环；
+- **英文的思考和回答自动翻成中文**：设置 `translateModel`（填一个网关里的模型 ID）后，💭 思考和 ⏳ 回答文本在发送前先经**网关自己的** `/v1/chat/completions` 翻成简体中文——用的是用户已有的模型、密钥和路由，翻译调用在 Usage 里记成 `telegram-stream` 这个 agent。是否英文按**字母占比**判定，而不是"有没有汉字"：英文里夹着中文术语（"Use 上下文 to 压缩 the prompt"）照样翻译，中文句子里夹着英文标识符（"把 getUserById 改成 loadUserById"）不翻译；纯代码块、命令、URL 没有可翻的正文，不翻译。**只翻思考和回答文本**：工具调用（🔧）、工具结果（📤）、用户提问（💬）一律不翻。翻译在**发送队列里**异步进行，消息**先以原文立即发出**（队列不等翻译，后一条不会被前一条的翻译卡住），译文到达后再用 `editMessageText` 原地把这条消息改成译文（沿用发送它的那个 bot 令牌）；✅ 收尾和译文谁先到都能正确组合——译文晚到时会带着 ✅ 页脚落地。翻译不占网关钩子的超时、不拖住请求路径；失败或超时就保持原文——超时统一一个值，默认 120 秒，可在插件页面配置（长思考块不够用时调大即可）；翻译用的系统提示词也能在页面自定义；翻译请求带 `magpie-telegram-stream` 标记，插件自己的钩子会跳过它——不会出现"翻译触发新轮次、再翻译自己"的循环；
 - **工具读取的图片内嵌在 rich message 里**：`Read` 读到截图/图片、或 MCP 工具返回图片时，工具结果里的图片（Anthropic 的 image block、Responses output 列表的 `input_image`、Gemini `functionResponse.parts` 的 `inlineData`，均为 base64）作为 rich message 的**媒体附件**内嵌——正文用 `tg://photo?id=…` / `tg://document?id=…` 引用，`rich_message.media` 里以 `attach://` 随消息 multipart 上传，一条消息可带多张图（rich message 上限 50 个媒体附件）；jpg/png 以 photo 渲染，其他格式以 document 渲染。积压合并时多张图会一起折进同一条消息；重试请求按调用 id 去重，同一张图不会重复发；调试日志只记 `{id, kind, media_type, bytes}`，**不记 base64**。图片随「工具结果」事件走：总开关下的「图片」子选项（`toolResultDetails` 里的 `image`）只放行带图的结果，关掉「工具结果」则连图片也不发；
 - **回复里内嵌的图片也会发**：图像模型把图片直接放在回复里时——Gemini 的 `inlineData` parts、Chat 的 `image_url` / `images` / `multi_mod_content`（data: URL）、Responses 的 `image_generation_call`——每段连续的图片作为一条 `🖼️` 消息发送，同样用 `tg://photo` / `tg://document` + `attach://` 内嵌（连续多张合在一条里，上限 50）；受 `text` 这个 details 控制，页脚照常带用量。这类消息**不参与 ✅ 原地编辑**（编辑不重传图片）；超过 Telegram 上传限制的图会降级：photo 上限 10 MB（超了转 document），document 上限 50 MB（超了跳过）。只内嵌 base64；指向 http(s) 的图片链接不下载、不发送；`thought` 图片（模型的思考产物）不发；
 - **完成 = 原地编辑**：回复不再要工具即一轮结束（`src/request.mts` / `src/reply.mts` 的判定——压缩、后台 agent、进度标签都不误判），本轮最后一条 ⏳ 消息被 `editMessageText` 原地改成 ✅——emoji 翻转、页脚刷新为最终 token 数并附上用时，**手机上不多一条通知**；编辑被拒（消息已删、超 48h）才补发一条 ✅。失败轮次（❌）没有 ⏳ 可翻，直接发 ❌ 消息；
@@ -76,7 +76,7 @@ magpie plugin add /path/to/magpie-telegram-stream
 
 - `keys` 的键是 gateway key 的**名字**（Gateway keys 列表里那个，也接受 id）；每项可只给 `chat` 或只给 `tokens`，缺的用默认；
 
-- `translateModel` 是翻译模型：填网关 `/v1/models` 给出的 ID（`provider/model`，或路由组名），留空 = 不翻译。判定为英文的 💭 思考和 ⏳ 回答会经网关翻译成简体中文再发送（工具调用、工具结果、用户提问不翻）；翻译走网关自己的地址（`MAGPIE_ADDR`），在 Usage 里记成 `telegram-stream`，失败或超时就发原文（统一超时 `translateTimeout`，单位秒，默认 120，页面可配置）；`translatePrompt` 是每次翻译随请求发送的系统提示词，留空用内置默认（要求保留 Markdown、代码块、URL、路径和标识符，只回译文），可在页面里改成你想要的措辞或目标语言；
+- `translateModel` 是翻译模型：填网关 `/v1/models` 给出的 ID（`provider/model`，或路由组名），留空 = 不翻译。判定为英文的 💭 思考和 ⏳ 回答会先以原文发出，随后经网关翻译成简体中文并原地改写成译文（工具调用、工具结果、用户提问不翻）；翻译走网关自己的地址（`MAGPIE_ADDR`），在 Usage 里记成 `telegram-stream`，失败或超时就保持原文（统一超时 `translateTimeout`，单位秒，默认 120，页面可配置）；`translatePrompt` 是每次翻译随请求发送的系统提示词，留空用内置默认（要求保留 Markdown、代码块、URL、路径和标识符，只回译文），可在页面里改成你想要的措辞或目标语言；
 
 - `proxy` 是本插件自己的出站代理（只管插件发往 Telegram 的请求，不影响网关其他流量）：
 
@@ -122,12 +122,12 @@ magpie plugin add /path/to/magpie-telegram-stream
 | ------------------- | ---- |
 | `src/hooks.mts`     | 网关入口（`magpie.hooks` 指向它），持有唯一的 stream 实例 |
 | `src/stream.mts`    | 钩子逻辑：轮次的开启/结束、标题、prompt / tool_result、✅ 原地翻转 |
-| `src/sender.mts`    | 发送层：队列生命周期、令牌轮转、footer 组装 |
+| `src/sender.mts`    | 发送层：队列生命周期、令牌轮转、原地编辑（译文、✅ 收尾）、footer 组装 |
 | `src/queue.mts`     | 每个 chat 一条 FIFO，按令牌池摊薄节奏，积压合并 |
 | `src/telegram.mts`  | Bot API 客户端：重试、429、rich→plain、超长分条 |
 | `src/request.mts`   | 请求侧协议解析（chat / responses / anthropic / gemini） |
 | `src/reply.mts`     | 回复侧解析：内容块（含内嵌图片）、usage、轮次结束判定、截断与错误 |
-| `src/translate.mts` | 英文检测与翻译：经网关 `/v1/chat/completions` 把思考和回答翻成简体中文 |
+| `src/translate.mts` | 英文检测与翻译：经网关 `/v1/chat/completions` 把思考和回答翻成简体中文，译文到后原地编辑消息 |
 | `src/media.mts`     | 内嵌图片读取：data: URL、base64 类型嗅探（请求侧与回复侧共用） |
 | `src/options.mts`   | 设置的默认值与归一化 |
 | `src/targets.mts`   | 发送目标与令牌池的选择（默认 / 按 key 覆盖） |
@@ -178,7 +178,7 @@ htb（`~/Projects/herdr/herdr-telegram-bridge`）tail 本机 transcript，覆盖
 bun run test   # bun test && tsc --noEmit
 ```
 
-钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、按令牌池摊薄节奏、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失、英文思考/回答经网关翻译（中文、代码、工具调用不翻；翻译失败发原文；✅ 翻转用译文；翻译调用被自己的钩子跳过）。
+钩子按网关调用方式跑，fetch 全程假造：无网络、无账号。覆盖：每块一条消息、默认目标 / 按 key 覆盖、令牌轮转、✅ 编辑复用发送令牌、按令牌池摊薄节奏、无目标丢弃、子代理跳过、tool 回复不结束轮次、失败 ❌、details 门禁、429 独立预算（等满 5 次仍失败才放弃）、debug 开关（关时零输出；开时 hook/call/reply 三类行、ctx 与 params 原样、不写 stderr）、debugFileMax 可配置与超限重写、子代理独立类型过滤与 [sub] 标记、footer 零值藏段与 K 缩写、超长分条、同 chat 保序（429 卡住时不超车）、跨 chat 并行、积压合并、原地翻转、edit 拒绝回退、续接会话标题、只含 emoji 的 footer 行消失、英文思考/回答经网关翻译（中文、代码、工具调用不翻；先发原文、译文到后原地编辑；译文晚于 ✅ 收尾也保留 ✅；翻译失败保持原文；翻译调用被自己的钩子跳过）。
 
 ## License
 

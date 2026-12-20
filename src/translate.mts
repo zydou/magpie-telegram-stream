@@ -10,9 +10,10 @@
 // opens a turn, and a reply never translates itself.
 //
 // Nothing here throws, and nothing here waits on a request's path: the hook
-// hands the send job a translator and returns at once, and the job runs it
-// before its message goes out (sender.mts). A translation that fails, times
-// out or comes back unreadable leaves the text as it was.
+// hands the send a translator and returns at once, the message goes out in
+// its original words, and the call then edits it in place once the model
+// answers (sender.mts). A translation that fails, times out or comes back
+// unreadable leaves the message as it was.
 import { emit as log } from "./debug.mts"
 import type { HookContext, Options } from "./types.mts"
 

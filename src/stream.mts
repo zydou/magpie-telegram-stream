@@ -138,18 +138,19 @@ export function createStream({ bot }: { bot: Bot }): Stream {
   }
 
   // send: apply the null target, then the sender's queue. A block given a
-  // translator (see translate.mts) is turned inside the send job, off the
-  // request's path; a subagent's [sub] prefix is the sender's, added after
-  // the translation.
+  // translator (see translate.mts) goes out as it is, and the translation
+  // edits it in place once the model answers — off the request's path; a
+  // subagent's [sub] prefix is the sender's, and a translator never sees it.
   function deliver(o: Options, ctx: HookContext | undefined, to: Target | null, target: FooterTarget, emoji: string, body: string, usage: Usage, mergeKey: string | null = null, media: MediaPart[] = [], translate: ((b: string) => Promise<string>) | null = null): Promise<SentMessage | null> | null {
     if (!to) return null // a key with no target: silently nothing
     return sender.deliver(o, { key: ctx?.key, target, usage }, to, emoji, body, mergeKey, media, translate)
   }
 
-  // translator: the words as they should go out — through the translation
-  // model when the block reads as English and one is set. The call runs in
-  // the send job (sender.mts), never in the hook: the gateway's hook timeout
-  // has nothing to do with it, and the turn is already streaming.
+  // translator: the words as they should read — through the translation
+  // model when the block reads as English and one is set. The call follows
+  // the send (sender.mts), never the hook: the gateway's hook timeout has
+  // nothing to do with it, and the message is already out in its original
+  // words.
   function translator(o: Options, text: string): ((b: string) => Promise<string>) | null {
     if (!o.translateModel || !isEnglish(text)) return null
     return (b) => translateText(o, b)
@@ -339,7 +340,8 @@ export function createStream({ bot }: { bot: Bot }): Stream {
       // doesn't exist until Telegram answered). No ⏳ went out (a failed
       // turn, text off in details): a small note, ❌/✅, when turn_done is on.
       // The edit rides the topic's lane too, after every send queued before
-      // it, so it can never overtake a message still waiting out a 429.
+      // it, so it can never overtake a message still waiting out a 429, and
+      // it queues behind a translation still in flight on the same message.
       const ms = now() - turn.start
       const job = makeJob<void>({
         topic: to.topicId, mergeKey: null, body: "", footer: "",
@@ -357,13 +359,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             // own: the footer is the message's last block, so no extra block.
             // The bot that sent the ⏳ message edits it — the pool's rotation
             // is for sends, not edits.
-            const cfg = { ...o, token: sent.token }
-            const ok = await bot.edit(cfg, to, sent.id, sent.body, footer)
-            if (!ok) {
-              // the ⏳ message is gone (deleted, or past the 48 h window): a
-              // fresh ✅ message keeps the turn marked done
-              await bot.send(cfg, to, sent.body, footer)
-            }
+            await sender.flip(o, to, sent, footer)
             return
           }
           if (want.includes("turn_done") && !errored) {
