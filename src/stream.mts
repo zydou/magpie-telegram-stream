@@ -27,7 +27,6 @@ import { emit as log } from "./debug.mts"
 import { targetOf } from "./targets.mts"
 import type { Bot, FooterTarget, HookContext, ImagePart, MediaPart, Options, SentMessage, Target, Turn, Usage } from "./types.mts"
 
-const TITLE_CHARS = 30
 const STALE = 24 * 3600 * 1000
 // a multipart photo may be 10 MB, any other file 50 MB (bots/api.md); a
 // picture past the photo limit still goes, as a document
@@ -58,9 +57,11 @@ function shortFolder(cwd: string): string {
   return p.split(/[\\/]/).pop() ?? ""
 }
 
-const firstWords = (q: string): string => {
+// firstWords: the title — the newest prompt's words, whitespace flattened,
+// cut at titleChars code points (0 = no title)
+const firstWords = (q: string, chars: number): string => {
   const flat = String(q ?? "").split(/\s+/).filter(Boolean).join(" ")
-  return [...flat].slice(0, TITLE_CHARS).join("")
+  return chars > 0 ? [...flat].slice(0, chars).join("") : ""
 }
 
 const baseOf = (ctx?: HookContext): string => {
@@ -194,7 +195,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
         // history of every later request, so only the candidate itself is
         // judged, never the whole session (a continued session used to get
         // no title at all). A subagent's prompt titles its own bucket.
-        if (q && !continuedText(q)) titles.set(base, { text: firstWords(q), seen: t })
+        if (q && !continuedText(q)) titles.set(base, { text: firstWords(q, o.titleChars), seen: t })
         if (turn) turn.start = t
         else turn = { base, start: t, seen: t, sent: new Set() }
         turn.sent = new Set() // tool results already streamed in this turn

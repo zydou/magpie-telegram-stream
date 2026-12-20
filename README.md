@@ -68,6 +68,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   "minInterval": 1000,
   "globalInterval": 33,
   "footerFormat": "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+  "titleChars": 30,                        // {title} 截取的用户输入字符数；0 = 不显示
   "translateModel": "",                    // 翻译模型：网关里的模型 ID；留空 = 不翻译
   "translatePrompt": "",                   // 翻译用的系统提示词；留空 = 内置默认
   "translateTimeout": 120                  // 翻译超时：秒，对所有思考/回答文本统一生效
@@ -87,7 +88,7 @@ magpie plugin add /path/to/magpie-telegram-stream
   - 写错或协议不支持的值按留空处理。调试日志的 call 行会记代理的 host（不记账号密码），填了 `direct` 时记为 `direct`；
   - 实现注记：Bun 的 fetch 不支持 SOCKS 且会忽略 undici dispatcher，所以 SOCKS 与 `direct` 走插件自带的极简 HTTP 客户端（自建 socket + SOCKS 握手），HTTP 代理走 fetch 原生 `proxy` 选项；无依赖（`bun install` 装的只有开发工具）。
 
-- footer 字段：`status`（本条消息的 emoji）、`title`（会话第一条用户消息的前 30 字）、`model`（优先用回复里报告的 `model` / `modelVersion`——即上游自报的模型名；回复没报时才用客户端请求的 model 名）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失，`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
+- footer 字段：`status`（本条消息的 emoji）、`title`（最新一条用户输入的开头，按 `titleChars` 截取的字符数，默认 30，0 = 不显示）、`model`（优先用回复里报告的 `model` / `modelVersion`——即上游自报的模型名；回复没报时才用客户端请求的 model 名）、`key_name`（网关 key 名）、`folder`（cwd 的末段）、`session`、`cwd`，加五个 token 占位符（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`、`thoughts_tokens`）；整行字段全空时该行消失（连同该行的 emoji——模板第一行是 `📝{title}` 而标题为空时，整行都不出现），`【】` 包空值时括号消失，只剩 `{status}` 的行也消失；
 
 - `details` 各项：`prompt` 用户提问（💬，每轮一次）、`thinking` 思考（💭）、`text` 回答（⏳，回复里内嵌的图片 🖼️ 也归它管）、`tool_use` 工具调用（🔧）、`tool_result` 工具结果（📤，按调用 id 去重；携带的图片内嵌在同一条 rich message）、`error` 失败原因（❌，带错误原文）、`truncated` 截断提示（✂️）、`turn_done` 完成提示（✅，正常完成走原地编辑，无 ⏳ 可翻时才发）；
 

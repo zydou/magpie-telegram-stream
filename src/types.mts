@@ -61,6 +61,8 @@ export interface Options {
   minInterval: number
   globalInterval: number
   footerFormat: string
+  // the characters of the newest prompt the footer's {title} shows; 0 = no title
+  titleChars: number
   // the gateway model that turns English thinking and reply text into
   // Simplified Chinese before it goes out; "" = send the text as it is
   translateModel: string

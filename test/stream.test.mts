@@ -364,6 +364,7 @@ test("options merge with defaults", () => {
   if (merged.minInterval !== 1000) throw new Error("minInterval default wrong")
   if (merged.globalInterval !== 33) throw new Error("globalInterval default wrong")
   if (merged.translateModel !== "") throw new Error("translateModel default wrong")
+  if (merged.titleChars !== 30) throw new Error("titleChars default wrong")
   if (merged.translateTimeout !== 120) throw new Error("translateTimeout default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")
   if (!Array.isArray(merged.subagentDetails) || merged.subagentDetails.length !== 0) throw new Error("subagentDetails default wrong")
@@ -431,6 +432,39 @@ test("a footer line left with only {status} vanishes", async () => {
     {},
   )
   if (g !== "🔧【t】\n🖥4090") throw new Error(`titled line wrong: ${JSON.stringify(g)}`)
+})
+
+test("a footer line whose fields are all empty vanishes, its emoji with it", async () => {
+  const { render } = await import("../src/footer.mts")
+  // the 📝{title} line of a template while there is no title
+  const f = render(
+    { footerFormat: "📝{title}\n{status}{key_name} 📁{folder}", status: "⏳", key_name: "4090" },
+    { session: "s", folder: "magpie", title: "" },
+  )
+  if (f !== "⏳4090 📁magpie") throw new Error(`the emoji-only line stayed: ${JSON.stringify(f)}`)
+  const g = render({ footerFormat: "📝{title}", status: "⏳", key_name: "" }, { session: "s", folder: "p", title: "fix it" })
+  if (g !== "📝fix it") throw new Error(`a title did not render: ${JSON.stringify(g)}`)
+  // a line of literal text alone is the user's own and stays
+  const h = render({ footerFormat: "---\n📝{title}", status: "⏳", key_name: "" }, { session: "s", folder: "", title: "" })
+  if (h !== "---") throw new Error(`a literal line was dropped: ${JSON.stringify(h)}`)
+})
+
+test("titleChars sets how much of the prompt the title shows, and 0 hides it", async () => {
+  const c = ctx({ options: { ...o, titleChars: 10 } })
+  onRequest(req(), c)
+  onResponse(reply([{ type: "text", text: " done " }]), c)
+  await settled()
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.includes("<footer>📝fix the bu<br/>"))) throw new Error(`the title was not cut at 10: ${bodies.join(" | ")}`)
+  if (bodies.some((b) => b.includes("📝fix the bug in"))) throw new Error("the whole prompt became the title")
+
+  const before = posted.length
+  const c2 = ctx({ options: { ...o, titleChars: 0 }, session: "s2" })
+  onRequest(req(), c2)
+  onResponse(reply([{ type: "text", text: " done " }]), c2)
+  await settled()
+  const more = posted.slice(before).map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (more.some((b) => b.includes("📝"))) throw new Error("titleChars 0 still rendered a title line")
 })
 
 test("prompt streams the user's question once per turn, not again on retries", async () => {

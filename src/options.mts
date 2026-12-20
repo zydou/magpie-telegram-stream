@@ -36,6 +36,8 @@ export const defaults: Options = {
   minInterval: 1000, // ms between one chat's messages, per bot (0 = off)
   globalInterval: 33, // ms across all chats, ~30/s (0 = off)
   footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+  // the characters of the newest prompt the footer's {title} shows (0 = none)
+  titleChars: 30,
   // the gateway model that translates English thinking and reply text into
   // Simplified Chinese; "" = send the text as it is
   translateModel: "",
@@ -98,6 +100,7 @@ export function normalize(raw: unknown): Options {
   o.debugFileKeep = Number(o.debugFileKeep) >= 1 ? Math.min(Math.floor(Number(o.debugFileKeep)), 100) : 5
   o.minInterval = ms(o.minInterval, 1000)
   o.globalInterval = ms(o.globalInterval, 33)
+  o.titleChars = Number.isFinite(Number(o.titleChars)) && Number(o.titleChars) >= 0 ? Math.floor(Number(o.titleChars)) : 30
   o.translateModel = typeof o.translateModel === "string" ? o.translateModel.trim() : ""
   o.translatePrompt = typeof o.translatePrompt === "string" && o.translatePrompt.trim() ? o.translatePrompt.trim() : TRANSLATE_PROMPT
   o.translateTimeout = Number.isFinite(Number(o.translateTimeout)) && Number(o.translateTimeout) > 0 ? Number(o.translateTimeout) : 120

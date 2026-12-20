@@ -19,6 +19,7 @@
     subagentToolResultDetails: ["read", "bash", "edit", "write", "glob", "grep", "web", "agent", "skill", "toolsearch", "mcp", "image", "others"],
     minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
+    titleChars: 30,
     translateModel: "", translateTimeout: 120,
     translatePrompt: "Translate the message into Simplified Chinese. Keep Markdown, code blocks, inline code, URLs, file paths, command lines and identifiers exactly as they are. Reply with the translation alone, with no explanation and no quotes around it.",
   }
@@ -89,6 +90,7 @@
     r.subagentToolResultDetails = normKinds(o && o.subagentToolResultDetails, TOOL_KINDS)
     r.minInterval = Number(r.minInterval) >= 0 ? Number(r.minInterval) : 1000
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
+    r.titleChars = Number(r.titleChars) >= 0 ? Math.floor(Number(r.titleChars)) : 30
     r.translateModel = typeof r.translateModel === "string" ? r.translateModel.trim() : ""
     r.translateTimeout = Number(r.translateTimeout) > 0 ? Number(r.translateTimeout) : 120
     r.translatePrompt = typeof r.translatePrompt === "string" && r.translatePrompt.trim() ? r.translatePrompt.trim() : DEFAULTS.translatePrompt
@@ -448,7 +450,9 @@
     ft.appendChild(fh)
     var fbox = el("div", "box")
     fbox.appendChild(areaRow("Footer format", "footerFormat", DEFAULTS.footerFormat))
-    fbox.appendChild(el("div", "row hint", t("Fields: {status} {title} {model} {key_name} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}")))
+    fbox.appendChild(textRow("Title length (chars, 0 = no title)", "titleChars", "number", "30"))
+    fbox.appendChild(el("div", "row hint", t("The {title} field is the newest user message's first words, cut at this many characters; 0 leaves it empty.")))
+    fbox.appendChild(el("div", "row hint", t("Fields: {status} {title} {model} {key_name} {folder} {session} {cwd} {input_tokens} {cache_read_input_tokens} {output_tokens}. A line whose fields all render empty disappears, its emoji included.")))
     ft.appendChild(fbox)
     root.appendChild(ft)
 

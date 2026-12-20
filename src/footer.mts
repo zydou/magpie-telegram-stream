@@ -1,10 +1,10 @@
 // footer.mts — the footer closing every message. htb's rules, ported:
-// a line whose fields all render empty vanishes; an empty field wrapped in
-// literal 【】 loses the pair; a token placeholder with no count carries its
-// leading label segment away with it (the label is the trailing run of
-// non-space, non-separator characters before the placeholder, with the one
-// separator glued to it); counts >= 1000 render as K with the .0 dropped.
-// Unknown fields render empty; dangling separators are trimmed.
+// a line whose fields all render empty vanishes (its decoration with it); an
+// empty field wrapped in literal 【】 loses the pair; a token placeholder with
+// no count carries its leading label segment away with it (the label is the
+// trailing run of non-space, non-separator characters before the placeholder,
+// with the one separator glued to it); counts >= 1000 render as K with the .0
+// dropped. Unknown fields render empty; dangling separators are trimmed.
 import type { FooterTarget, Usage } from "./types.mts"
 
 const TOKEN_FIELDS = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "thoughts_tokens"]
@@ -78,6 +78,11 @@ export function render(o: { footerFormat?: string; status?: string; key_name?: s
   const f = fields(o, target, usage)
   const lines: string[] = []
   for (const raw of String(o.footerFormat ?? "").split("\n")) {
+    // a line whose every field renders empty vanishes, its decoration with
+    // it — 📝{title} with no title is no line at all. A line of literal text
+    // alone (no fields) is the user's own and stays.
+    const names = raw.match(/\{\w+\}/g)
+    if (names && names.every((n) => !f[n.slice(1, -1)])) continue
     const line = clean(raw, f)
     if (!line) continue
     // a line holding nothing but {status} (its 【】 title went empty) would
