@@ -60,5 +60,5 @@ magpie loads `src/hooks.mts` (package.json `magpie.hooks`). Bun runs TypeScript 
 
 - Conventional Commits; every commit ends with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
 - `docs:` commits must end the subject with `[skip ci]`; the rumdl pre-commit hook may rewrite README tables — re-add and re-commit.
-- `page/` is plain JS with no build; a new UI string needs zh / zh-TW / ja / de entries in `page/i18n.js`.
+- `page/` is plain JS with no build; its strings are Simplified Chinese, written in place in `page/app.js`.
 - Settings options are normalized once in `options.mts`; the rest of the code may assume every field has a value and the right type.

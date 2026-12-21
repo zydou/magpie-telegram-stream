@@ -38,18 +38,15 @@ const names: Record<string, string> = {
   qwen: "Qwen Code", crush: "Crush", goose: "Goose", cursor: "Cursor", kimi: "Kimi Code", pi: "Pi", droid: "Droid",
 }
 
-interface Words { done: string; failed: string; truncated: string; took: string; h: string; min: string; s: string }
-const words = (lang?: string): Words => lang === "zh"
-  ? { done: "完成", failed: "失败", truncated: "回答被截断", took: "用时", h: "小时", min: "分钟", s: "秒" }
-  : { done: "done", failed: "failed", truncated: "reply truncated", took: "took", h: "h", min: "min", s: "s" }
+const WORDS = { done: "完成", failed: "失败", truncated: "回答被截断", took: "用时", h: "小时", min: "分钟", s: "秒" }
 
-function duration(ms: number, w: Words): string {
+function duration(ms: number): string {
   const s = Math.round(ms / 1000)
-  if (s < 60) return `${s} ${w.s}`
+  if (s < 60) return `${s} ${WORDS.s}`
   const min = Math.round(s / 60)
-  if (min < 60) return `${min} ${w.min}`
+  if (min < 60) return `${min} ${WORDS.min}`
   const h = Math.floor(min / 60), rest = min % 60
-  return rest ? `${h} ${w.h} ${rest} ${w.min}` : `${h} ${w.h}`
+  return rest ? `${h} ${WORDS.h} ${rest} ${WORDS.min}` : `${h} ${WORDS.h}`
 }
 
 function shortFolder(cwd: string): string {
@@ -337,15 +334,14 @@ export function createStream({ bot }: { bot: Bot }): Stream {
       // turn-end logic, because a reply cut at max_tokens doesn't count as a
       // finished turn at all and would otherwise never be noted
       const agent = names[ctx?.agent ?? ""] ?? (ctx?.agent ? ctx.agent[0]!.toUpperCase() + ctx.agent.slice(1) : "Agent")
-      const w = words(o.lang)
-      const why = failed ? (errorText(reply, ctx?.protocol) || w.failed) : ""
+      const why = failed ? (errorText(reply, ctx?.protocol) || WORDS.failed) : ""
       let errored = false
       if (want.includes("error") && (failed || why)) {
-        deliver(o, ctx, to, target, "❌", `❌ ${agent} ${w.failed}\n\`\`\`\n${why}\n\`\`\``, usage, null)
+        deliver(o, ctx, to, target, "❌", `❌ ${agent} ${WORDS.failed}\n\`\`\`\n${why}\n\`\`\``, usage, null)
         errored = true
       }
       if (want.includes("truncated") && !failed && truncated(reply, ctx?.protocol))
-        deliver(o, ctx, to, target, "✂️", `✂️ ${agent} ${w.truncated}`, usage, null)
+        deliver(o, ctx, to, target, "✂️", `✂️ ${agent} ${WORDS.truncated}`, usage, null)
       if (!end.done) return undefined
       // the turn is over. A reply that streamed a text message (⏳) gets that
       // message edited in place — its emoji flips to ✅, the footer's token
@@ -364,7 +360,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
         run: async () => {
           const sent = textJob ? await textJob : null
           if (!failed && sent) {
-            const dur = duration(ms, w)
+            const dur = duration(ms)
             const footer = renderFooter(
               { ...o, status: "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" },
               { ...target, folder: `${target.folder} · ${dur}` },
@@ -379,9 +375,9 @@ export function createStream({ bot }: { bot: Bot }): Stream {
           }
           if (want.includes("turn_done") && !errored) {
             // a failed turn already said ❌ with its reason; the note would repeat it
-            const note = failed ? `❌ ${agent} ${w.failed}` : `✅ ${agent} ${w.done}`
+            const note = failed ? `❌ ${agent} ${WORDS.failed}` : `✅ ${agent} ${WORDS.done}`
             const footer = renderFooter({ ...o, status: failed ? "❌" : "✅", key_name: o.key_name ?? ctx?.key?.name ?? "" }, target, usage)
-            await sender.post({ ...o, token: sender.pick(o, ctx?.key, to.chatId) }, to, `${note}\n${w.took} ${duration(ms, w)}`, footer, failed ? "❌" : "✅")
+            await sender.post({ ...o, token: sender.pick(o, ctx?.key, to.chatId) }, to, `${note}\n${WORDS.took} ${duration(ms)}`, footer, failed ? "❌" : "✅")
           }
         },
       })

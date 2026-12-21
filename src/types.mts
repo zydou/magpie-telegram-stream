@@ -73,7 +73,6 @@ export interface Options {
   // set per message by the sender; a user may also set them
   status?: string
   key_name?: string
-  lang?: string
 }
 
 export type DetailKind = "prompt" | "thinking" | "text" | "tool_use" | "tool_result" | "error" | "truncated" | "turn_done"
