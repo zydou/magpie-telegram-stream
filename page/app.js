@@ -20,7 +20,7 @@
     minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
     titleChars: 30,
-    translateModel: "", translateTimeout: 120,
+    translateModel: "", translateTimeout: 60,
     translatePrompt: "Translate the message into Simplified Chinese. Keep Markdown, code blocks, inline code, URLs, file paths, command lines and identifiers exactly as they are. Reply with the translation alone, with no explanation and no quotes around it.",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -92,7 +92,7 @@
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
     r.titleChars = Number(r.titleChars) >= 0 ? Math.floor(Number(r.titleChars)) : 30
     r.translateModel = typeof r.translateModel === "string" ? r.translateModel.trim() : ""
-    r.translateTimeout = Number(r.translateTimeout) > 0 ? Number(r.translateTimeout) : 120
+    r.translateTimeout = Number(r.translateTimeout) > 0 ? Number(r.translateTimeout) : 60
     r.translatePrompt = typeof r.translatePrompt === "string" && r.translatePrompt.trim() ? r.translatePrompt.trim() : DEFAULTS.translatePrompt
     return r
   }
@@ -437,10 +437,10 @@
     tr.appendChild(trh)
     var trbox = el("div", "box")
     trbox.appendChild(textRow("Translation model (empty = off)", "translateModel", "text", "openai/gpt-5.5"))
-    trbox.appendChild(textRow("Translation timeout (s)", "translateTimeout", "number", "120"))
+    trbox.appendChild(textRow("Translation idle timeout (s)", "translateTimeout", "number", "60"))
     trbox.appendChild(areaRow("Translation prompt (empty = default)", "translatePrompt", DEFAULTS.translatePrompt))
     trbox.appendChild(el("div", "row hint", t("The system message sent with every translation; empty uses the built-in default.")))
-    trbox.appendChild(el("div", "row hint", t("English thinking and reply text go out at once in their original words, then are edited in place once the gateway's translation is ready; tool calls and results are never translated. The model is one of the gateway's, such as provider/model or a routing group's name. A translation that fails or takes longer than the timeout leaves the original.")))
+    trbox.appendChild(el("div", "row hint", t("English thinking and reply text go out at once in their original words, then are edited in place once the gateway's translation is ready; tool calls and results are never translated. The model is one of the gateway's, such as provider/model or a routing group's name. A translation that fails, or stays silent for longer than the timeout, leaves the original.")))
     tr.appendChild(trbox)
     root.appendChild(tr)
 

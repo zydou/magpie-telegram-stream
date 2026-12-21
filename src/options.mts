@@ -43,8 +43,8 @@ export const defaults: Options = {
   translateModel: "",
   // the system message that asks for the translation; "" = the built-in one
   translatePrompt: TRANSLATE_PROMPT,
-  // the longest a translation may take, in seconds; one value for every block
-  translateTimeout: 120,
+  // how long a translation may stay silent, in seconds; one value for every block
+  translateTimeout: 60,
 }
 
 const strings = (v: unknown): string[] =>
@@ -103,7 +103,7 @@ export function normalize(raw: unknown): Options {
   o.titleChars = Number.isFinite(Number(o.titleChars)) && Number(o.titleChars) >= 0 ? Math.floor(Number(o.titleChars)) : 30
   o.translateModel = typeof o.translateModel === "string" ? o.translateModel.trim() : ""
   o.translatePrompt = typeof o.translatePrompt === "string" && o.translatePrompt.trim() ? o.translatePrompt.trim() : TRANSLATE_PROMPT
-  o.translateTimeout = Number.isFinite(Number(o.translateTimeout)) && Number(o.translateTimeout) > 0 ? Number(o.translateTimeout) : 120
+  o.translateTimeout = Number.isFinite(Number(o.translateTimeout)) && Number(o.translateTimeout) > 0 ? Number(o.translateTimeout) : 60
   return o
 }
 

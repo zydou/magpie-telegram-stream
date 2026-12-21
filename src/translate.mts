@@ -94,12 +94,11 @@ export function isEnglish(text: string): boolean {
   return englishWords(body) > 0 || cjk <= latin * 0.1
 }
 
-// The longest a translation may take is translateTimeout (seconds), one
-// value for every block. The send job runs one at a time per chat, and a
-// chat's order is strict, so a call that never ended would hold that chat's
-// later messages behind it: past the limit the text goes as it was.
-// The system message is translatePrompt, the user's own wording or the
-// built-in one.
+// translateTimeout (seconds, one value for every block) is an idle limit:
+// the stream may stay silent that long at most — a model thinking or
+// writing keeps it alive — and one that goes quiet is let go, the text
+// staying as it was. The system message is translatePrompt, the user's own
+// wording or the built-in one.
 
 // route: the gateway's chat route, at the address the host was given. A
 // gateway listening on every interface (0.0.0.0:…) was already turned into
@@ -125,10 +124,13 @@ function contentOf(data: any): string {
 // adds — because magpie times a model's output on the stream it passes on:
 // a routing group ordered by speed can only be ordered by what it measured.
 // The usage chunk the stream ends with (stream_options.include_usage) has
-// empty choices and adds no words. A gateway that answers in one piece
-// instead is read as the reply it is.
-async function streamed(res: Response): Promise<string> {
-  if (!String(res.headers.get("content-type") ?? "").includes("text/event-stream")) return contentOf(await res.json().catch(() => null))
+// empty choices and adds no words. alive is called with every event the
+// stream carries — a model thinking (reasoning deltas) or writing — and is
+// what the timeout counts from: silence, not the whole answer.
+async function streamed(res: Response, alive: () => void): Promise<string> {
+  if (!String(res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    return contentOf(await res.json().catch(() => null))
+  }
   const reader = res.body?.getReader()
   if (!reader) return ""
   const decoder = new TextDecoder()
@@ -139,10 +141,10 @@ async function streamed(res: Response): Promise<string> {
     if (!line.startsWith("data:")) return false
     const data = line.slice(5).trim()
     if (data === "[DONE]") return true
-    try {
-      const c = JSON.parse(data)?.choices?.[0]
-      said += piecesOf(c?.delta?.content) || piecesOf(c?.message?.content)
-    } catch { /* a comment or a keep-alive: nothing to read */ }
+    let c: any
+    try { c = JSON.parse(data)?.choices?.[0] } catch { return false } // a comment or a keep-alive: nothing to read
+    alive()
+    said += piecesOf(c?.delta?.content) || piecesOf(c?.message?.content)
     return false
   }
   let over = false
@@ -168,11 +170,17 @@ async function streamed(res: Response): Promise<string> {
 export async function translateText(o: Options, text: string): Promise<string> {
   const model = o.translateModel
   if (!model || !text.trim()) return text
-  // an explicit controller rather than AbortSignal.timeout: the timer is
-  // cleared when the call ends, so nothing is left pending behind it
+  // the timer counts silence, not the whole answer: every event the stream
+  // carries restarts it, so a model that thinks or writes is never cut,
+  // while one that goes quiet is. An explicit controller rather than
+  // AbortSignal.timeout, so nothing is left pending behind the call.
   const limit = o.translateTimeout * 1000
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), limit)
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => ctl.abort(), limit)
+  const alive = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => ctl.abort(), limit)
+  }
   try {
     const res = await fetch(route(), {
       method: "POST",
@@ -191,7 +199,7 @@ export async function translateText(o: Options, text: string): Promise<string> {
       }),
       signal: ctl.signal,
     })
-    const said = res.ok ? await streamed(res) : ""
+    const said = res.ok ? await streamed(res, alive) : ""
     if (!said) {
       log(o, "translate", { model, chars: text.length, limit, status: res.status, ok: false })
       return text
@@ -202,6 +210,7 @@ export async function translateText(o: Options, text: string): Promise<string> {
     log(o, "translate", { model, chars: text.length, limit, ok: false, error: String((e as Error)?.message ?? e) })
     return text
   } finally {
-    clearTimeout(timer)
+    if (timer) clearTimeout(timer)
+    timer = null
   }
 }

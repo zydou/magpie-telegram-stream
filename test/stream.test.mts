@@ -365,7 +365,7 @@ test("options merge with defaults", () => {
   if (merged.globalInterval !== 33) throw new Error("globalInterval default wrong")
   if (merged.translateModel !== "") throw new Error("translateModel default wrong")
   if (merged.titleChars !== 30) throw new Error("titleChars default wrong")
-  if (merged.translateTimeout !== 120) throw new Error("translateTimeout default wrong")
+  if (merged.translateTimeout !== 60) throw new Error("translateTimeout default wrong")
   if (merged.details.length !== 8) throw new Error("details default wrong")
   if (!Array.isArray(merged.subagentDetails) || merged.subagentDetails.length !== 0) throw new Error("subagentDetails default wrong")
 })

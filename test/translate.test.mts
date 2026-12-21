@@ -35,11 +35,11 @@ test("code, URLs and short blocks carry no prose to translate", () => {
 })
 
 test("the translation timeout is one value for every block, from the settings", () => {
-  if (normalize({}).translateTimeout !== 120) throw new Error("the default timeout is not 120 s")
+  if (normalize({}).translateTimeout !== 60) throw new Error("the default timeout is not 60 s")
   if (normalize({ translateTimeout: 300 }).translateTimeout !== 300) throw new Error("a configured timeout was lost")
   if (normalize({ translateTimeout: "300" }).translateTimeout !== 300) throw new Error("a numeric string was not read")
   for (const bad of [0, -5, "abc", "", null, undefined]) {
-    if (normalize({ translateTimeout: bad }).translateTimeout !== 120) throw new Error(`an unusable timeout (${bad}) was taken`)
+    if (normalize({ translateTimeout: bad }).translateTimeout !== 60) throw new Error(`an unusable timeout (${bad}) was taken`)
   }
 })
 
@@ -130,7 +130,7 @@ test("a translation that fails, times out or is unreadable leaves the text as it
   if (await translateText(opts(), text) !== text) throw new Error("a throw lost the text")
 })
 
-test("a translation past the timeout is cut and the text goes as it was", async () => {
+test("a translation that never starts is cut at the timeout", async () => {
   // a call that never answers, aborted the way fetch aborts one
   globalThis.fetch = (_url, init: any) => new Promise((_resolve, reject) => {
     init.signal.addEventListener("abort", () => reject(new Error("The operation was aborted.")))
@@ -140,6 +140,67 @@ test("a translation past the timeout is cut and the text goes as it was", async 
   const out = await translateText(opts({ translateTimeout: 0.05 }), text)
   if (out !== text) throw new Error("a timed-out translation lost the text")
   if (Date.now() - started > 1000) throw new Error("the timeout did not cut the call")
+})
+
+test("a stream that never says a word is cut at the timeout", async () => {
+  // the headers and a role chunk come at once, and the words never do
+  globalThis.fetch = (_url, init: any) => {
+    const body = new ReadableStream({
+      start(ctl) {
+        ctl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { role: "assistant" } }] })}\n\n`))
+        init.signal.addEventListener("abort", () => ctl.error(new Error("The operation was aborted.")))
+      },
+    })
+    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }))
+  }
+  const text = "Some English that never gets a translation."
+  const started = Date.now()
+  const out = await translateText(opts({ translateTimeout: 0.05 }), text)
+  if (out !== text) throw new Error("a wordless stream lost the text")
+  if (Date.now() - started > 1000) throw new Error("the first-word timeout did not cut the stream")
+})
+
+test("a model thinking or writing is never cut, however long it takes", async () => {
+  const say = "解析器现在修好了。"
+  globalThis.fetch = async () => {
+    const enc = new TextEncoder()
+    const event = (delta: any) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
+    const body = new ReadableStream({
+      async start(ctl) {
+        // thinking, then writing, one event every 30 ms for 300 ms: the
+        // call outlasts the timeout several times over, with no silence
+        // longer than it
+        ctl.enqueue(enc.encode(event({ role: "assistant" })))
+        for (let i = 0; i < 10; i++) {
+          await new Promise((r) => setTimeout(r, 30))
+          ctl.enqueue(enc.encode(event(i < 6 || i > 7 ? { reasoning: "…" } : { content: i === 6 ? say.slice(0, 2) : say.slice(2) })))
+        }
+        ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+        ctl.close()
+      },
+    })
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  const out = await translateText(opts({ translateTimeout: 0.05 }), "Some English prose that is long enough.")
+  if (out !== say) throw new Error(`a talking stream was cut: ${out}`)
+})
+
+test("a stream that goes silent past the timeout is cut", async () => {
+  // the first words come, and then nothing at all
+  globalThis.fetch = (_url, init: any) => {
+    const body = new ReadableStream({
+      start(ctl) {
+        ctl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "解析器" } }] })}\n\n`))
+        init.signal.addEventListener("abort", () => ctl.error(new Error("The operation was aborted.")))
+      },
+    })
+    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }))
+  }
+  const text = "Some English that never finishes."
+  const started = Date.now()
+  const out = await translateText(opts({ translateTimeout: 0.05 }), text)
+  if (out !== text) throw new Error("a silent stream lost the text")
+  if (Date.now() - started > 1000) throw new Error("the idle timeout did not cut the stream")
 })
 
 test("no model set means no call at all", async () => {
