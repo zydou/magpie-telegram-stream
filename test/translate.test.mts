@@ -55,7 +55,8 @@ test("translateText asks the gateway's chat route as the plugin's own agent", as
   let seen: any = null
   globalThis.fetch = async (url, init) => {
     seen = { url: String(url), init }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "  译文  " } }] }), { status: 200 })
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "  译文  " } }] })}\n\ndata: [DONE]\n\n`
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
   }
   const out = await translateText(opts(), "Hello world, this is English.")
   if (out !== "译文") throw new Error(`unexpected translation: ${out}`)
@@ -64,9 +65,46 @@ test("translateText asks the gateway's chat route as the plugin's own agent", as
   if (h.authorization !== "Bearer magpie-telegram-stream") throw new Error(`wrong token: ${h.authorization}`)
   if (h["user-agent"] !== "magpie-telegram-stream/1.0") throw new Error(`wrong UA: ${h["user-agent"]}`)
   const body = JSON.parse(seen.init.body)
-  if (body.model !== "openai/gpt-5.5" || body.stream !== false) throw new Error("wrong body")
+  // streamed, so magpie can time the model's output for the routing, and
+  // asking for usage, so a relayed stream tells the tokens it is timed by
+  if (body.model !== "openai/gpt-5.5" || body.stream !== true) throw new Error("wrong body")
+  if (body.stream_options?.include_usage !== true) throw new Error("the usage chunk was not asked for")
   if (!String(body.messages[0].content).includes("Simplified Chinese")) throw new Error("prompt missing")
   if (body.messages.at(-1).content !== "Hello world, this is English.") throw new Error("input lost")
+})
+
+test("a streamed answer is read chunk by chunk, to [DONE] or the close", async () => {
+  // the shapes the OpenAI docs' example stream has: a role chunk, content
+  // chunks, a finish chunk whose delta is empty, then [DONE]
+  const say = "解析器现在修好了。"
+  const chunk = (delta: any, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1694268190, model: "m", choices: [{ index: 0, delta, logprobs: null, finish_reason: finish }] })}\n\n`
+  const lines = [
+    ": keep-alive\n\n",
+    chunk({ role: "assistant", content: "" }),
+    chunk({ content: say.slice(0, 3) }).replace("\n\n", "\r\n\r\n"),
+    chunk({ content: say.slice(3) }),
+    chunk({}, "stop"),
+    // the usage chunk: empty choices, no words of its own
+    `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1694268190, model: "m", choices: [], usage: { prompt_tokens: 9, completion_tokens: 9, total_tokens: 18 } })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join("")
+  const bytes = new TextEncoder().encode(lines)
+  const sse = (chunk: number) => new ReadableStream({
+    start(ctl) {
+      // the bytes arrive a few at a time, a character split across two reads
+      for (let i = 0; i < bytes.length; i += chunk) ctl.enqueue(bytes.slice(i, i + chunk))
+      ctl.close()
+    },
+  })
+  globalThis.fetch = async () => new Response(sse(7), { status: 200, headers: { "content-type": "text/event-stream" } })
+  if (await translateText(opts(), "Some English prose that is long enough.") !== say) throw new Error("a streamed answer was misread")
+
+  // a stream that ends without [DONE]: its last line counts all the same
+  const tail = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "译文" } }] })}\n`)
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(ctl) { ctl.enqueue(tail); ctl.close() },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } })
+  if (await translateText(opts(), "Some English prose that is long enough.") !== "译文") throw new Error("a stream closed without [DONE] lost its words")
 })
 
 test("the translation is asked with the configured system prompt", async () => {

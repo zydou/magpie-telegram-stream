@@ -3,7 +3,11 @@
 //
 // The call is the gateway's own chat route, asked of the address the plugin
 // host runs beside (MAGPIE_ADDR): the user's models, keys and routing serve
-// it, and Usage counts it as the plugin's own agent. It carries a
+// it, and Usage counts it as the plugin's own agent. It is asked streamed —
+// magpie times a model's output on the stream it passes on, which is what a
+// routing group ordered by speed is ordered by — and with
+// stream_options.include_usage, so a relayed Chat stream carries the output
+// tokens that time is measured by. It carries a
 // magpie-<agent> token (and a User-Agent naming the same agent, for a
 // gateway that takes no token from this computer), which is how stream.mts
 // knows a request is the plugin's own and skips it: a translation never
@@ -106,10 +110,55 @@ function route(): string {
   return `${base.replace(/\/+$/, "")}/v1/chat/completions`
 }
 
-// contentOf: a Chat reply's words — a string, or content parts joined
+// piecesOf: a Chat message's words — a string, or content parts joined
+function piecesOf(c: any): string {
+  return typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("") : ""
+}
+
+// contentOf: a whole Chat reply's words, read from one piece of JSON
 function contentOf(data: any): string {
-  const c = data?.choices?.[0]?.message?.content
-  const said = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("") : ""
+  return piecesOf(data?.choices?.[0]?.message?.content).trim()
+}
+
+// streamed: a streamed Chat reply's words. The answer comes as server-sent
+// events — one data line a chunk, its choices[0].delta.content the piece it
+// adds — because magpie times a model's output on the stream it passes on:
+// a routing group ordered by speed can only be ordered by what it measured.
+// The usage chunk the stream ends with (stream_options.include_usage) has
+// empty choices and adds no words. A gateway that answers in one piece
+// instead is read as the reply it is.
+async function streamed(res: Response): Promise<string> {
+  if (!String(res.headers.get("content-type") ?? "").includes("text/event-stream")) return contentOf(await res.json().catch(() => null))
+  const reader = res.body?.getReader()
+  if (!reader) return ""
+  const decoder = new TextDecoder()
+  let buf = ""
+  let said = ""
+  // take: a line's piece of the answer; true when the stream says [DONE]
+  const take = (line: string): boolean => {
+    if (!line.startsWith("data:")) return false
+    const data = line.slice(5).trim()
+    if (data === "[DONE]") return true
+    try {
+      const c = JSON.parse(data)?.choices?.[0]
+      said += piecesOf(c?.delta?.content) || piecesOf(c?.message?.content)
+    } catch { /* a comment or a keep-alive: nothing to read */ }
+    return false
+  }
+  let over = false
+  read: for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    let nl: number
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).replace(/\r$/, "")
+      buf = buf.slice(nl + 1)
+      if (take(line)) { over = true; break read }
+    }
+  }
+  if (over) await reader.cancel().catch(() => {})
+  else if (buf) take(buf)
   return said.trim()
 }
 
@@ -134,11 +183,15 @@ export async function translateText(o: Options, text: string): Promise<string> {
           { role: "system", content: o.translatePrompt },
           { role: "user", content: text },
         ],
-        stream: false,
+        stream: true,
+        // the output tokens as the reply ends: a relayed Chat stream carries
+        // them only when asked (OpenAI's spec), and magpie times a model's
+        // output by them — a speed-ordered group is ordered by that time
+        stream_options: { include_usage: true },
       }),
       signal: ctl.signal,
     })
-    const said = res.ok ? contentOf(await res.json().catch(() => null)) : ""
+    const said = res.ok ? await streamed(res) : ""
     if (!said) {
       log(o, "translate", { model, chars: text.length, limit, status: res.status, ok: false })
       return text

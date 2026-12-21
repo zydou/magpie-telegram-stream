@@ -1569,8 +1569,9 @@ const TRANSLATED = {
   "The parser is fixed now.": "解析器现在修好了。",
   "The subagent finished its work.": "子代理完成了它的工作。",
 }
-// a gateway-aware fetch: the translation route answers with the sentence's
-// Chinese rendering, every other URL is Telegram's
+// a gateway-aware fetch: the translation route answers streamed — the
+// sentence's Chinese rendering in two chunks, then [DONE] — and every other
+// URL is Telegram's
 function use_gateway_fetch(translate = (text) => {
   const said = TRANSLATED[text]
   if (!said) throw new Error(`no fake translation for: ${text}`)
@@ -1582,7 +1583,12 @@ function use_gateway_fetch(translate = (text) => {
     const body = init?.body instanceof FormData ? null : JSON.parse(String(init.body))
     if (u.endsWith("/v1/chat/completions")) {
       calls.push({ url: u, headers: init.headers, body })
-      return new Response(JSON.stringify({ choices: [{ message: { content: translate(body.messages.at(-1).content) } }] }), { status: 200, headers: { "content-type": "application/json" } })
+      const said = translate(body.messages.at(-1).content)
+      const cut = Math.floor(said.length / 2)
+      const sse = [said.slice(0, cut), said.slice(cut)]
+        .map((piece) => `data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`)
+        .join("") + "data: [DONE]\n\n"
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
     }
     posted.push({ url: u, params: body })
     return new Response(JSON.stringify({ ok: true, result: { message_id: posted.length } }), { status: 200, headers: { "content-type": "application/json" } })
@@ -1623,7 +1629,7 @@ test("English thinking and text go out translated; Chinese text and tool calls d
   const call = calls[0]
   if (call.headers.authorization !== "Bearer magpie-telegram-stream") throw new Error(`translation not marked as the plugin's: ${call.headers.authorization}`)
   if (call.headers["user-agent"] !== "magpie-telegram-stream/1.0") throw new Error("translation UA missing")
-  if (call.body.model !== "openai/gpt-5.5" || call.body.stream !== false) throw new Error("translation body wrong")
+  if (call.body.model !== "openai/gpt-5.5" || call.body.stream !== true) throw new Error("translation body wrong")
   if (!String(call.body.messages[0].content).includes("Simplified Chinese")) throw new Error("translation prompt missing")
   if (call.body.messages.at(-1).content !== "Let me check the parser first, because the input is empty.") throw new Error("translation input wrong")
 })
