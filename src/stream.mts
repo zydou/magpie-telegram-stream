@@ -84,6 +84,17 @@ function hookCtx(ctx?: HookContext): Record<string, unknown> {
   return rest
 }
 
+// textRequest: the request asks a chat model for its words, rather than an
+// image model for a picture — an image, video or speech route never reaches
+// a hook (only serveAgent runs them), but a chat image model (OpenRouter's
+// gemini-*-image, gpt-5-image) stays on chat completions with modalities,
+// and a Gemini one (gemini-3-pro-image) on generateContent, and both run
+// them. Their words stream, but are not translated.
+export function textRequest(body: any): boolean {
+  const mods = body?.modalities ?? body?.generationConfig?.responseModalities
+  return !Array.isArray(mods) || mods.every((m) => String(m).toLowerCase() === "text")
+}
+
 export interface Stream {
   request(rawBody: unknown, ctx?: HookContext): undefined
   response(rawReply: unknown, ctx?: HookContext): undefined
@@ -148,12 +159,12 @@ export function createStream({ bot }: { bot: Bot }): Stream {
   }
 
   // translator: the words as they should read — through the translation
-  // model when the block reads as English and one is set. The call follows
-  // the send (sender.mts), never the hook: the gateway's hook timeout has
-  // nothing to do with it, and the message is already out in its original
-  // words.
-  function translator(o: Options, text: string): ((b: string) => Promise<string>) | null {
-    if (!o.translateModel || !isEnglish(text)) return null
+  // model when the request is a text conversation, the block reads as
+  // English and one is set. The call follows the send (sender.mts), never
+  // the hook: the gateway's hook timeout has nothing to do with it, and the
+  // message is already out in its original words.
+  function translator(o: Options, text: string, translate: boolean): ((b: string) => Promise<string>) | null {
+    if (!translate || !o.translateModel || !isEnglish(text)) return null
     return (b) => translateText(o, b)
   }
 
@@ -202,7 +213,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
         turns.set(base, turn)
         prune(t)
       }
-      if (turn) { turn.seen = t; if (ctx?.state) ctx.state.stream = { turn } }
+      if (turn) { turn.seen = t; if (ctx?.state) ctx.state.stream = { turn, text: textRequest(body) } }
       if (notif) return undefined
       const bg = background(body, ctx?.protocol)
       if (bg.stopped.length > 0) return undefined // the notification rides in as its own turn's opener
@@ -263,6 +274,9 @@ export function createStream({ bot }: { bot: Bot }): Stream {
       if (isTranslationCall(ctx)) return skip(o, "response", "translation call")
       const turn = ctx?.state?.stream?.turn
       if (!turn || turns.get(turn.base) !== turn) return skip(o, "response", "no open turn")
+      // the request behind this reply says whether its words are a text
+      // conversation worth translating (see textRequest)
+      const translate = ctx?.state?.stream?.text !== false
       turn.seen = now()
       log(o, "hook", { hook: "onResponse", ctx: hookCtx(ctx), body: reply ?? rawReply })
       if (!usable(o)) return skip(o, "response", "not usable")
@@ -314,7 +328,7 @@ export function createStream({ bot }: { bot: Bot }): Stream {
             const text = String(b.text ?? "").trim()
             if (!text) continue
             const emoji = kind === "thinking" ? "💭" : "⏳"
-            const job = deliver(o, ctx, to, target, emoji, text, usage, null, [], translator(o, text))
+            const job = deliver(o, ctx, to, target, emoji, text, usage, null, [], translator(o, text, translate))
             if (emoji === "⏳") textJob = job
           }
         }

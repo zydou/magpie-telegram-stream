@@ -1745,3 +1745,76 @@ test("a translation landing after the ✅ flip keeps the ✅", async () => {
   if (!last || !last.params.rich_message.markdown.startsWith("我修好了解析器")) throw new Error(`the late translation never landed: ${last?.params.rich_message.markdown}`)
   if (!last.params.rich_message.markdown.includes("✅")) throw new Error("the late translation lost the ✅")
 })
+
+test("only a chat model's words are translated", async () => {
+  const { textRequest } = await import("../src/stream.mts")
+  if (!textRequest({ messages: [] })) throw new Error("a chat request was taken for something else")
+  if (!textRequest({ contents: [] })) throw new Error("a Gemini request was taken for something else")
+  if (!textRequest({ generationConfig: { responseModalities: ["TEXT"] } })) throw new Error("a text-only Gemini request was taken for something else")
+  const notText = [
+    [{ modalities: ["image"] }],
+    [{ modalities: ["text", "image"] }],
+    [{ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } }],
+    [{ generationConfig: { responseModalities: ["IMAGE"] } }],
+  ]
+  for (const [body] of notText) {
+    if (textRequest(body)) throw new Error(`a non-text request was taken for a conversation: ${JSON.stringify(body)}`)
+  }
+})
+
+test("a model asked for an image is not translated; its words still stream", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  const calls = use_gateway_fetch()
+  const c = ctx({ options: o2 })
+  onRequest(req(), c) // the turn opens on the conversation
+  // the agent asks the gateway for an image in the same turn
+  const img = JSON.stringify({
+    model: "m",
+    modalities: ["image"],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "draw a cat" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+    ],
+  })
+  onRequest(img, c)
+  onResponse(reply([{ type: "text", text: "Here is your picture of a cat." }]), c)
+  await settled()
+  if (calls.length !== 0) throw new Error(`an image request was translated (${calls.length} calls)`)
+  const bodies = posted.map((p) => p.params.rich_message?.markdown ?? p.params.text)
+  if (!bodies.some((b) => b.startsWith("Here is your picture of a cat."))) throw new Error("the image model's words were lost")
+})
+
+test("a Gemini image model's words are not translated; the same model asked for text is", async () => {
+  const o2 = { ...o, translateModel: "openai/gpt-5.5", details: ["text"] }
+  const calls = use_gateway_fetch()
+  const c = ctx({ protocol: "gemini", options: o2 })
+  onRequest(geminiRequest(), c)
+  const asked = JSON.stringify({
+    model: "gemini-3-pro-image",
+    tools: [{ functionDeclarations: [{ name: "draw" }] }],
+    contents: [
+      { role: "user", parts: [{ text: "draw the wave logo" }] },
+      { role: "model", parts: [{ functionCall: { name: "draw", args: {} } }] },
+      { role: "user", parts: [{ functionResponse: { name: "draw", response: { output: "ok" } } }] },
+    ],
+    generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
+  })
+  onRequest(asked, c)
+  onResponse(geminiReply([{ text: "Here is the logo you asked for." }]), c)
+  await settled()
+  if (calls.length !== 0) throw new Error("a Gemini image model's words were translated")
+
+  // the same model asked for text is a conversation, and is translated
+  const calls2 = use_gateway_fetch()
+  const c2 = ctx({ protocol: "gemini", options: o2, session: "g2" })
+  onRequest(JSON.stringify({
+    model: "gemini-3-pro",
+    tools: [{ functionDeclarations: [{ name: "draw" }] }],
+    contents: [{ role: "user", parts: [{ text: "check the parser" }] }],
+    generationConfig: { responseModalities: ["TEXT"] },
+  }), c2)
+  onResponse(geminiReply([{ text: "I will check the parser for you." }]), c2)
+  await settled()
+  if (calls2.length !== 1) throw new Error(`a text Gemini reply was not translated: ${calls2.length} calls`)
+})

@@ -21,7 +21,7 @@ export interface HookContext {
   query?: string
   kind?: string
   options?: unknown
-  state?: { stream?: { turn?: Turn } } & Record<string, unknown>
+  state?: { stream?: { turn?: Turn; text?: boolean } } & Record<string, unknown>
   success?: boolean
   signal?: AbortSignal
 }
