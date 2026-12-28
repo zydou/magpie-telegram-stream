@@ -41,6 +41,9 @@ export const defaults: Options = {
   // the gateway model that translates English thinking and reply text into
   // Simplified Chinese; "" = send the text as it is
   translateModel: "",
+  // the trusted decision model (System One) asked before a translation
+  // whether the text holds secrets or sensitive information; "" = no check
+  translateGuardModel: "",
   // the system message that asks for the translation; "" = the built-in one
   translatePrompt: TRANSLATE_PROMPT,
   // how long a translation may stay silent, in seconds; one value for every block
@@ -102,6 +105,7 @@ export function normalize(raw: unknown): Options {
   o.globalInterval = ms(o.globalInterval, 33)
   o.titleChars = Number.isFinite(Number(o.titleChars)) && Number(o.titleChars) >= 0 ? Math.floor(Number(o.titleChars)) : 30
   o.translateModel = typeof o.translateModel === "string" ? o.translateModel.trim() : ""
+  o.translateGuardModel = typeof o.translateGuardModel === "string" ? o.translateGuardModel.trim() : ""
   o.translatePrompt = typeof o.translatePrompt === "string" && o.translatePrompt.trim() ? o.translatePrompt.trim() : TRANSLATE_PROMPT
   o.translateTimeout = Number.isFinite(Number(o.translateTimeout)) && Number(o.translateTimeout) > 0 ? Number(o.translateTimeout) : 60
   return o

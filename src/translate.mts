@@ -100,13 +100,77 @@ export function isEnglish(text: string): boolean {
 // staying as it was. The system message is translatePrompt, the user's own
 // wording or the built-in one.
 
-// route: the gateway's chat route, at the address the host was given. A
-// gateway listening on every interface (0.0.0.0:…) was already turned into
-// loopback by magpie's host (hostAddr); the fallback is magpie's default.
-function route(): string {
+// gateway: the gateway's address, as the host was given it. A gateway
+// listening on every interface (0.0.0.0:…) was already turned into loopback
+// by magpie's host (hostAddr); the fallback is magpie's default.
+function gateway(): string {
   const addr = String(process.env.MAGPIE_ADDR ?? "").trim() || "127.0.0.1:3425"
   const base = /^https?:\/\//i.test(addr) ? addr : `http://${addr}`
-  return `${base.replace(/\/+$/, "")}/v1/chat/completions`
+  return base.replace(/\/+$/, "")
+}
+
+// route: the gateway's chat route, where the translation model is asked.
+function route(): string {
+  return `${gateway()}/v1/chat/completions`
+}
+
+// decideRoute: the gateway's System One route, where the guard decision
+// model is asked whether a block may go to the translation model.
+function decideRoute(): string {
+  return `${gateway()}/v1/systemone`
+}
+
+// The guard's question: whether the text holds a real, live credential that
+// must not reach a model that may keep it. Only a literal value that looks
+// like an actual secret counts — placeholders, examples, fake/demo values and
+// redacted masks do not, so ordinary English prose mentioning "API key" or
+// "password" passes.
+const GUARD_QUESTION = "Does the text in `state` contain a literal credential value that looks real and live — an API key, access token, password, private key, webhook URL secret or similar secret that would actually grant access to a service? Judge the value itself, not the topic of the text. Placeholders, examples and fake values are NOT credentials and must NOT be flagged: values like `sk-xxxx`, `YOUR_API_KEY`, `changeme`, `example`, `test`, `fake`, `placeholder`, `<token>`, `{API_KEY}`, `{{SECRET}}`, masked or redacted values such as `***`, `sk-...abcd` or `[REDACTED]`, obvious dummy sequences such as `1234567890abcdef` or `aaaaaaa`, and any value the text itself labels as an example, sample, demo, test or fake. Text that merely talks about keys, passwords or secrets, or quotes config syntax with no value, contains no credential. Passwords or personal details in ordinary prose are not credentials and must not be flagged."
+const GUARD_YES = "The text contains a real-looking credential value, such as a live API key, access token, password or private key."
+const GUARD_NO = "The text contains no real-looking credential value; it has no secrets, or only placeholders, examples, fake or masked values."
+
+// sensitive: whether text holds secrets or sensitive information, asked of
+// the trusted decision model (translateGuardModel) at the gateway's System
+// One route before the text goes to the translation model. The answer is a
+// noul (the probability that it does); half or more counts as yes. Any
+// failure — a non-200, an unreadable answer, a timeout — counts as yes too
+// (fail closed): the text stays as it was rather than risk sending it on.
+async function sensitive(o: Options, text: string): Promise<{ sensitive: boolean; noul?: number }> {
+  const limit = o.translateTimeout * 1000
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), limit)
+  try {
+    const res = await fetch(decideRoute(), {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "user-agent": UA, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: o.translateGuardModel,
+        state: text,
+        questions: {
+          sensitive: {
+            type: "noul",
+            instructions: GUARD_QUESTION,
+            criteria: { true: GUARD_YES, false: GUARD_NO },
+          },
+        },
+      }),
+      signal: ctl.signal,
+    })
+    const data: any = res.ok ? await res.json().catch(() => null) : null
+    const noul = Number(data?.answers?.sensitive?.noul)
+    if (!res.ok || !Number.isFinite(noul)) {
+      log(o, "translateGuard", { model: o.translateGuardModel, chars: text.length, limit, status: res.status, ok: false })
+      return { sensitive: true }
+    }
+    const yes = noul >= 0.5
+    log(o, "translateGuard", { model: o.translateGuardModel, chars: text.length, noul, sensitive: yes, ok: true })
+    return { sensitive: yes, noul }
+  } catch (e) {
+    log(o, "translateGuard", { model: o.translateGuardModel, chars: text.length, limit, ok: false, error: String((e as Error)?.message ?? e) })
+    return { sensitive: true }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // piecesOf: a Chat message's words — a string, or content parts joined
@@ -170,6 +234,15 @@ async function streamed(res: Response, alive: () => void): Promise<string> {
 export async function translateText(o: Options, text: string): Promise<string> {
   const model = o.translateModel
   if (!model || !text.trim()) return text
+  // the guard model judges the text first: anything it calls sensitive, or
+  // can't judge, stays as it was — never sent to the translation model
+  if (o.translateGuardModel) {
+    const guard = await sensitive(o, text)
+    if (guard.sensitive) {
+      log(o, "translate", { model, chars: text.length, guard: o.translateGuardModel, noul: guard.noul, skipped: "sensitive" })
+      return text
+    }
+  }
   // the timer counts silence, not the whole answer: every event the stream
   // carries restarts it, so a model that thinks or writes is never cut,
   // while one that goes quiet is. An explicit controller rather than

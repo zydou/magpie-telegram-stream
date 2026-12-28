@@ -66,6 +66,9 @@ export interface Options {
   // the gateway model that turns English thinking and reply text into
   // Simplified Chinese before it goes out; "" = send the text as it is
   translateModel: string
+  // the trusted decision model (System One) asked before the translation
+  // whether the text holds secrets or sensitive information; "" = no check
+  translateGuardModel: string
   // the system message that asks for the translation; "" = the built-in one
   translatePrompt: string
   // the longest a translation may take, in seconds; one value for every block

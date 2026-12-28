@@ -211,6 +211,93 @@ test("no model set means no call at all", async () => {
   if (called !== 0) throw new Error("a call went out without a model")
 })
 
+test("the guard model is the user's, or none when blank", () => {
+  if (normalize({}).translateGuardModel !== "") throw new Error("a guard model is on by default")
+  if (normalize({ translateGuardModel: "  group/decision  " }).translateGuardModel !== "group/decision") throw new Error("a guard model was not trimmed")
+  if (normalize({ translateGuardModel: 5 }).translateGuardModel !== "") throw new Error("a non-string guard model was taken")
+})
+
+test("a text the guard calls sensitive is never sent to the translation model", async () => {
+  process.env.MAGPIE_ADDR = "127.0.0.1:3999"
+  const calls: { url: string; body: any; headers: any }[] = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init.body)), headers: init.headers })
+    return new Response(JSON.stringify({ answers: { sensitive: { type: "noul", noul: 0.93 } } }), { status: 200 })
+  }
+  const text = "My API key is sk-1234567890abcdef and it is in the config."
+  const out = await translateText(opts({ translateGuardModel: "group/decision" }), text)
+  if (out !== text) throw new Error("a sensitive text was changed")
+  if (calls.length !== 1) throw new Error(`the translation model was asked: ${calls.length} calls`)
+  const c = calls[0]
+  if (c.url !== "http://127.0.0.1:3999/v1/systemone") throw new Error(`wrong guard route: ${c.url}`)
+  if (c.headers.authorization !== "Bearer magpie-telegram-stream") throw new Error("wrong guard token")
+  if (c.headers["user-agent"] !== "magpie-telegram-stream/1.0") throw new Error("wrong guard UA")
+  if (c.body.model !== "group/decision") throw new Error("wrong guard model")
+  if (c.body.state !== text) throw new Error("the guard was not given the text")
+  if (c.body.questions?.sensitive?.type !== "noul") throw new Error("the guard question is not a noul")
+  const q = c.body.questions.sensitive
+  if (typeof q.instructions !== "string" || !/placeholder/i.test(q.instructions) || !/fake/i.test(q.instructions)) {
+    throw new Error("the guard question does not say that placeholders and fake values are not credentials")
+  }
+  if (!q.criteria?.true || !q.criteria?.false || !/credential/i.test(q.criteria.true)) throw new Error("the guard criteria are missing")
+})
+
+test("a text the guard clears is translated as usual", async () => {
+  process.env.MAGPIE_ADDR = "127.0.0.1:3999"
+  const urls: string[] = []
+  globalThis.fetch = async (url) => {
+    urls.push(String(url))
+    if (String(url).endsWith("/v1/systemone")) {
+      return new Response(JSON.stringify({ answers: { sensitive: { type: "noul", noul: 0.02 } } }), { status: 200 })
+    }
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "译文" } }] })}\n\ndata: [DONE]\n\n`
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  const out = await translateText(opts({ translateGuardModel: "group/decision" }), "Hello there, this is English.")
+  if (out !== "译文") throw new Error(`the cleared text was not translated: ${out}`)
+  if (urls.length !== 2 || !urls[0].endsWith("/v1/systemone") || !urls[1].endsWith("/v1/chat/completions")) {
+    throw new Error(`wrong call order: ${urls.join(", ")}`)
+  }
+})
+
+test("a guard that fails, times out or is unreadable keeps the text (fail closed)", async () => {
+  process.env.MAGPIE_ADDR = "127.0.0.1:3999"
+  const text = "Some English that should survive."
+  let translated = 0
+  const chat = async () => {
+    translated++
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "译文" } }] })}\n\ndata: [DONE]\n\n`
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  globalThis.fetch = async (url) => String(url).endsWith("/v1/systemone") ? new Response("nope", { status: 500 }) : chat()
+  if (await translateText(opts({ translateGuardModel: "group/decision" }), text) !== text) throw new Error("a 500 guard let the text through")
+  globalThis.fetch = async (url) => String(url).endsWith("/v1/systemone") ? new Response(JSON.stringify({ answers: { sensitive: { type: "noul" } } }), { status: 200 }) : chat()
+  if (await translateText(opts({ translateGuardModel: "group/decision" }), text) !== text) throw new Error("an unreadable guard answer let the text through")
+  globalThis.fetch = async (url) => String(url).endsWith("/v1/systemone") ? new Response(JSON.stringify({ answers: { sensitive: { type: "refusal" } } }), { status: 200 }) : chat()
+  if (await translateText(opts({ translateGuardModel: "group/decision" }), text) !== text) throw new Error("a refused guard answer let the text through")
+  globalThis.fetch = async (url) => { if (String(url).endsWith("/v1/systemone")) throw new Error("offline"); return chat() }
+  if (await translateText(opts({ translateGuardModel: "group/decision" }), text) !== text) throw new Error("a throwing guard let the text through")
+  globalThis.fetch = (_url, init: any) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(new Error("The operation was aborted.")))
+  })
+  const started = Date.now()
+  if (await translateText(opts({ translateGuardModel: "group/decision", translateTimeout: 0.05 }), text) !== text) throw new Error("a timed-out guard let the text through")
+  if (Date.now() - started > 1000) throw new Error("the guard timeout did not cut the call")
+  if (translated !== 0) throw new Error("the translation model was asked after a failed guard")
+})
+
+test("without a guard model the translation is asked directly", async () => {
+  const urls: string[] = []
+  globalThis.fetch = async (url) => {
+    urls.push(String(url))
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "译文" } }] })}\n\ndata: [DONE]\n\n`
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  const out = await translateText(opts(), "Hello there, this is English.")
+  if (out !== "译文") throw new Error(`unexpected translation: ${out}`)
+  if (urls.length !== 1 || !urls[0].endsWith("/v1/chat/completions")) throw new Error(`an unexpected call: ${urls.join(", ")}`)
+})
+
 test("the plugin's own call is told apart from an agent's", () => {
   if (!isTranslationCall({ agent: "telegram-stream" })) throw new Error("token marker missed")
   if (!isTranslationCall({ agent: "magpie-telegram-stream" })) throw new Error("UA marker missed")

@@ -19,7 +19,7 @@
     minInterval: 1000, globalInterval: 33,
     footerFormat: "📝{title}\n{status}{key_name} 📁{folder}\n⬆️{input_tokens} ⚡️{cache_read_input_tokens} ⬇️{output_tokens}",
     titleChars: 30,
-    translateModel: "", translateTimeout: 60,
+    translateModel: "", translateGuardModel: "", translateTimeout: 60,
     translatePrompt: "Translate the message into Simplified Chinese. Keep Markdown, code blocks, inline code, URLs, file paths, command lines and identifiers exactly as they are. Reply with the translation alone, with no explanation and no quotes around it.",
   }
   // the subagent section reuses these, leaving "subagent" out: it has no
@@ -91,6 +91,7 @@
     r.globalInterval = Number(r.globalInterval) >= 0 ? Number(r.globalInterval) : 33
     r.titleChars = Number(r.titleChars) >= 0 ? Math.floor(Number(r.titleChars)) : 30
     r.translateModel = typeof r.translateModel === "string" ? r.translateModel.trim() : ""
+    r.translateGuardModel = typeof r.translateGuardModel === "string" ? r.translateGuardModel.trim() : ""
     r.translateTimeout = Number(r.translateTimeout) > 0 ? Number(r.translateTimeout) : 60
     r.translatePrompt = typeof r.translatePrompt === "string" && r.translatePrompt.trim() ? r.translatePrompt.trim() : DEFAULTS.translatePrompt
     return r
@@ -436,6 +437,8 @@
     tr.appendChild(trh)
     var trbox = el("div", "box")
     trbox.appendChild(textRow("翻译模型（留空 = 关闭）", "translateModel", "text", "openai/gpt-5.5"))
+    trbox.appendChild(textRow("敏感信息检查模型（决策模型 ID，留空 = 不检查）", "translateGuardModel", "text", "group/decision"))
+    trbox.appendChild(el("div", "row hint", "填一个可信、零数据留存的决策模型（经网关 /v1/systemone 调用）。待翻译的文本先问它是否含真实、可用的密钥等凭证（占位符、示例、fake 值不算）：概率 ≥ 0.5、检查失败或超时都不发给翻译模型，保持原文。"))
     trbox.appendChild(textRow("翻译空闲超时（秒）", "translateTimeout", "number", "60"))
     trbox.appendChild(areaRow("翻译系统提示词（留空 = 默认）", "translatePrompt", DEFAULTS.translatePrompt))
     trbox.appendChild(el("div", "row hint", "每次翻译随请求发送的系统提示词；留空使用内置默认。"))
